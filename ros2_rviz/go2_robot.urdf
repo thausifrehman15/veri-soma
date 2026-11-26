@@ -1,0 +1,254 @@
+<?xml version="1.0"?>
+<robot name="unitree_go2">
+  <!-- Self-contained Unitree Go2 URDF matching real link lengths and LowState motor_state[0..11] joints -->
+
+  <material name="go2_silver">
+    <color rgba="0.80 0.84 0.90 1.0"/>
+  </material>
+  <material name="go2_dark">
+    <color rgba="0.14 0.17 0.22 1.0"/>
+  </material>
+  <material name="go2_cyan">
+    <color rgba="0.22 0.74 0.97 1.0"/>
+  </material>
+
+  <link name="base_link">
+    <!-- Main trunk -->
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+      <geometry><box size="0.380 0.190 0.114"/></geometry>
+      <material name="go2_silver"/>
+    </visual>
+    <!-- Front head housing -->
+    <visual>
+      <origin xyz="0.235 0.0 0.015" rpy="0 0 0"/>
+      <geometry><box size="0.110 0.130 0.095"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <!-- Built-in L1 LiDAR dome -->
+    <visual>
+      <origin xyz="0.289 0.0 -0.047" rpy="0 0.26 0"/>
+      <geometry><cylinder radius="0.036" length="0.055"/></geometry>
+      <material name="go2_cyan"/>
+    </visual>
+  </link>
+
+  <!-- Sensor frames -->
+  <link name="utlidar_lidar"/>
+  <joint name="utlidar_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="utlidar_lidar"/>
+    <origin xyz="0.289 0.0 -0.047" rpy="0 0 0"/>
+  </joint>
+
+  <link name="front_camera"/>
+  <joint name="front_camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="front_camera"/>
+    <origin xyz="0.300 0.0 0.030" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ==================== FR LEG (motor_state[0..2]) ==================== -->
+  <joint name="FR_hip_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="FR_hip"/>
+    <origin xyz="0.1934 -0.0465 0.0" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="30.1"/>
+  </joint>
+  <link name="FR_hip">
+    <visual>
+      <origin xyz="0 -0.045 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.046" length="0.050"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+  </link>
+
+  <joint name="FR_thigh_joint" type="revolute">
+    <parent link="FR_hip"/>
+    <child link="FR_thigh"/>
+    <origin xyz="0.0 -0.0955 0.0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="30.1"/>
+  </joint>
+  <link name="FR_thigh">
+    <visual>
+      <origin xyz="0 0 -0.1065" rpy="0 0 0"/>
+      <geometry><box size="0.036 0.030 0.213"/></geometry>
+      <material name="go2_silver"/>
+    </visual>
+  </link>
+
+  <joint name="FR_calf_joint" type="revolute">
+    <parent link="FR_thigh"/>
+    <child link="FR_calf"/>
+    <origin xyz="0.0 0.0 -0.213" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.7227" upper="-0.8378" effort="45.43" velocity="15.7"/>
+  </joint>
+  <link name="FR_calf">
+    <visual>
+      <origin xyz="0 0 -0.1065" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.014" length="0.213"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+      <geometry><sphere radius="0.022"/></geometry>
+      <material name="go2_cyan"/>
+    </visual>
+  </link>
+
+  <!-- ==================== FL LEG (motor_state[3..5]) ==================== -->
+  <joint name="FL_hip_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="FL_hip"/>
+    <origin xyz="0.1934 0.0465 0.0" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="30.1"/>
+  </joint>
+  <link name="FL_hip">
+    <visual>
+      <origin xyz="0 0.045 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.046" length="0.050"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+  </link>
+
+  <joint name="FL_thigh_joint" type="revolute">
+    <parent link="FL_hip"/>
+    <child link="FL_thigh"/>
+    <origin xyz="0.0 0.0955 0.0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="30.1"/>
+  </joint>
+  <link name="FL_thigh">
+    <visual>
+      <origin xyz="0 0 -0.1065" rpy="0 0 0"/>
+      <geometry><box size="0.036 0.030 0.213"/></geometry>
+      <material name="go2_silver"/>
+    </visual>
+  </link>
+
+  <joint name="FL_calf_joint" type="revolute">
+    <parent link="FL_thigh"/>
+    <child link="FL_calf"/>
+    <origin xyz="0.0 0.0 -0.213" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.7227" upper="-0.8378" effort="45.43" velocity="15.7"/>
+  </joint>
+  <link name="FL_calf">
+    <visual>
+      <origin xyz="0 0 -0.1065" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.014" length="0.213"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+      <geometry><sphere radius="0.022"/></geometry>
+      <material name="go2_cyan"/>
+    </visual>
+  </link>
+
+  <!-- ==================== RR LEG (motor_state[6..8]) ==================== -->
+  <joint name="RR_hip_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="RR_hip"/>
+    <origin xyz="-0.1934 -0.0465 0.0" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="30.1"/>
+  </joint>
+  <link name="RR_hip">
+    <visual>
+      <origin xyz="0 -0.045 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.046" length="0.050"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+  </link>
+
+  <joint name="RR_thigh_joint" type="revolute">
+    <parent link="RR_hip"/>
+    <child link="RR_thigh"/>
+    <origin xyz="0.0 -0.0955 0.0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="30.1"/>
+  </joint>
+  <link name="RR_thigh">
+    <visual>
+      <origin xyz="0 0 -0.1065" rpy="0 0 0"/>
+      <geometry><box size="0.036 0.030 0.213"/></geometry>
+      <material name="go2_silver"/>
+    </visual>
+  </link>
+
+  <joint name="RR_calf_joint" type="revolute">
+    <parent link="RR_thigh"/>
+    <child link="RR_calf"/>
+    <origin xyz="0.0 0.0 -0.213" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.7227" upper="-0.8378" effort="45.43" velocity="15.7"/>
+  </joint>
+  <link name="RR_calf">
+    <visual>
+      <origin xyz="0 0 -0.1065" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.014" length="0.213"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+      <geometry><sphere radius="0.022"/></geometry>
+      <material name="go2_cyan"/>
+    </visual>
+  </link>
+
+  <!-- ==================== RL LEG (motor_state[9..11]) ==================== -->
+  <joint name="RL_hip_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="RL_hip"/>
+    <origin xyz="-0.1934 0.0465 0.0" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="30.1"/>
+  </joint>
+  <link name="RL_hip">
+    <visual>
+      <origin xyz="0 0.045 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.046" length="0.050"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+  </link>
+
+  <joint name="RL_thigh_joint" type="revolute">
+    <parent link="RL_hip"/>
+    <child link="RL_thigh"/>
+    <origin xyz="0.0 0.0955 0.0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="30.1"/>
+  </joint>
+  <link name="RL_thigh">
+    <visual>
+      <origin xyz="0 0 -0.1065" rpy="0 0 0"/>
+      <geometry><box size="0.036 0.030 0.213"/></geometry>
+      <material name="go2_silver"/>
+    </visual>
+  </link>
+
+  <joint name="RL_calf_joint" type="revolute">
+    <parent link="RL_thigh"/>
+    <child link="RL_calf"/>
+    <origin xyz="0.0 0.0 -0.213" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.7227" upper="-0.8378" effort="45.43" velocity="15.7"/>
+  </joint>
+  <link name="RL_calf">
+    <visual>
+      <origin xyz="0 0 -0.1065" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.014" length="0.213"/></geometry>
+      <material name="go2_dark"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 -0.213" rpy="0 0 0"/>
+      <geometry><sphere radius="0.022"/></geometry>
+      <material name="go2_cyan"/>
+    </visual>
+  </link>
+</robot>

@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+venv/
+.venv/
+
+# Local captures, maps & logs
+maps/
+*.log
+*.bak
+.env
+
+# Editor / OS
+.vscode/
+.DS_Store

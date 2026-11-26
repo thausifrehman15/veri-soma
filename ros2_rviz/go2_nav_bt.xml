@@ -1,0 +1,41 @@
+<!--
+  Unitree Go2 Nav2 Behavior Tree:
+  - Replans global path at 2 Hz against live LiDAR obstacles in global_costmap.
+  - When occluded/blocked, backs up immediately (0.55 m @ 0.22 m/s) while preserving
+    global_costmap obstacle memory so the planner routes around the other way.
+  - Falls back to Spin (90 deg), full costmap clear + BackUp, and short Wait if needed.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="2.0">
+          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+          </RecoveryNode>
+        </RateController>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+      </PipelineSequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <RoundRobin name="RecoveryActions">
+          <Sequence name="BackUpAndReplan">
+            <BackUp backup_dist="0.50" backup_speed="0.35"/>
+            <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+          </Sequence>
+          <Spin spin_dist="1.57"/>
+          <Sequence name="ClearAllAndBackUp">
+            <ClearEntireCostmap name="ClearLocalCostmap-Full" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Full" service_name="global_costmap/clear_entirely_global_costmap"/>
+            <BackUp backup_dist="0.45" backup_speed="0.35"/>
+          </Sequence>
+          <Wait wait_duration="2"/>
+        </RoundRobin>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

@@ -1,0 +1,145 @@
+{
+  "configById": {
+    "3D!go2_slam": {
+      "cameraState": {
+        "distance": 10.5,
+        "perspective": true,
+        "phi": 55,
+        "target": [0, 0, 0],
+        "targetOffset": [0, 0, 0],
+        "thetaOffset": 45,
+        "fovy": 45,
+        "near": 0.1,
+        "far": 500
+      },
+      "followMode": "follow-none",
+      "followTf": "map",
+      "scene": {
+        "backgroundColor": "#161c28",
+        "transforms": {
+          "showLabel": false,
+          "axisScale": 0.35
+        }
+      },
+      "transforms": {},
+      "topics": {
+        "/map": {
+          "visible": true,
+          "colorMode": "map",
+          "alpha": 0.85
+        },
+        "/scan": {
+          "visible": true,
+          "colorMode": "flat",
+          "flatColor": "#ff4b4b",
+          "pointSize": 4
+        },
+        "/go2/lidar/points": {
+          "visible": true,
+          "colorField": "z",
+          "colorMode": "colormap",
+          "colorMap": "turbo",
+          "pointSize": 3
+        },
+        "/go2/aruco_markers": {
+          "visible": true
+        },
+        "/plan": {
+          "visible": true,
+          "lineWidth": 0.05
+        },
+        "/particle_cloud": {
+          "visible": true
+        },
+        "/local_costmap/costmap": {
+          "visible": false,
+          "alpha": 0.4
+        },
+        "/go2/map_walls": {
+          "visible": false
+        },
+        "/go2/map_free": {
+          "visible": false
+        }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "drawBehind": false,
+          "frameLocked": true,
+          "label": "Grid",
+          "instanceId": "grid",
+          "layerId": "foxglove.Grid",
+          "size": 30,
+          "divisions": 60,
+          "lineWidth": 1,
+          "color": "#5a6e82",
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0]
+        },
+        "urdf": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Unitree Go2 URDF",
+          "instanceId": "urdf",
+          "layerId": "foxglove.Urdf",
+          "sourceType": "topic",
+          "topic": "/robot_description",
+          "displayMode": "visual",
+          "fallbackColor": "#cbd5e1",
+          "framePrefix": ""
+        }
+      },
+      "publish": {
+        "type": "pose",
+        "poseTopic": "/goal_pose",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      }
+    },
+    "Image!go2_aruco_cam": {
+      "imageMode": {
+        "imageTopic": "/go2/camera/aruco_image/compressed"
+      }
+    },
+    "Teleop!go2_teleop": {
+      "topic": "/cmd_vel",
+      "publishRate": 5,
+      "upButton": {
+        "field": "linear-x",
+        "value": 0.3
+      },
+      "downButton": {
+        "field": "linear-x",
+        "value": -0.25
+      },
+      "leftButton": {
+        "field": "angular-z",
+        "value": 0.5
+      },
+      "rightButton": {
+        "field": "angular-z",
+        "value": -0.5
+      }
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "first": "3D!go2_slam",
+    "second": {
+      "first": "Image!go2_aruco_cam",
+      "second": "Teleop!go2_teleop",
+      "direction": "column",
+      "splitPercentage": 68
+    },
+    "direction": "row",
+    "splitPercentage": 66
+  }
+}

@@ -1,0 +1,171 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 60
+      Cell Size: 0.5
+      Color: 90; 110; 130
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/PointCloud2
+      Enabled: true
+      Name: SLAM Map Walls
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /go2/map_walls
+      Color Transformer: FlatColor
+      Color: 255; 210; 60
+      Size (m): 0.06
+      Style: Flat Squares
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Enabled: true
+      Name: SLAM Explored Floor
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /go2/map_free
+      Color Transformer: FlatColor
+      Color: 60; 105; 150
+      Size (m): 0.055
+      Style: Flat Squares
+      Alpha: 0.55
+      Decay Time: 0
+    - Class: rviz_default_plugins/Map
+      Enabled: false
+      Name: SLAM Map (2D Texture)
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /map
+      Alpha: 0.85
+      Color Scheme: raw
+      Draw Behind: true
+    - Class: rviz_default_plugins/RobotModel
+      Enabled: true
+      Name: Unitree Go2 URDF
+      Description Source: Topic
+      Description Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot_description
+      Visual Enabled: true
+      Collision Enabled: false
+      Alpha: 1.0
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+      Frame Timeout: 15
+      Show Arrows: true
+      Show Axes: true
+      Show Names: false
+      Marker Scale: 0.35
+    - Class: rviz_default_plugins/LaserScan
+      Enabled: true
+      Name: 2D SLAM Scan
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /scan
+      Color Transformer: FlatColor
+      Color: 255; 75; 75
+      Size (m): 0.04
+      Style: Flat Squares
+    - Class: rviz_default_plugins/PointCloud2
+      Enabled: true
+      Name: Go2 L1 LiDAR (3D)
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /go2/lidar/points
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Value Bounds: true
+      Size (m): 0.025
+      Style: Flat Squares
+      Decay Time: 0.1
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Captured ArUco Stations
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /go2/aruco_markers
+    - Class: rviz_default_plugins/Path
+      Enabled: true
+      Name: Nav2 Global Plan
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /plan
+      Color: 56; 189; 248
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: Go2 Camera (ArUco Overlay)
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /go2/camera/aruco_image
+      Max Value: 1
+      Min Value: 0
+      Normalize Range: true
+  Enabled: true
+  Global Options:
+    Background Color: 22; 28; 40
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+    - Class: rviz_default_plugins/SetInitialPose
+      Topic:
+        Value: /initialpose
+    - Class: rviz_default_plugins/SetGoal
+      Topic:
+        Value: /goal_pose
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 12.0
+      Focal Point:
+        X: 0.0
+        Y: 0.0
+        Z: 0.0
+      Name: Current View
+      Pitch: 1.05
+      Target Frame: <Fixed Frame>
+      Yaw: 1.57
+Window Geometry:
+  Height: 860
+  Width: 1420
+  X: 40
+  Y: 40

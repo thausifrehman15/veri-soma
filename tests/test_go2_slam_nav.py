@@ -168,6 +168,44 @@ class Go2SlamNavTests(unittest.TestCase):
             self.assertAlmostEqual(syaw, 0.0, places=4)
             self.assertGreaterEqual(cl, 0.38)
 
+    def test_telemetry_logger_motion_gate_and_lidar_summary(self):
+        from scripts.go2_telemetry_logger import MotionGate, summarize_laserscan
+
+        gate = MotionGate(min_dist_m=0.02, min_yaw_rad=0.03, min_linear_speed=0.03, min_angular_speed=0.05)
+        # Stationary initial frame -> suppressed
+        emit0, _ = gate.check((1.0, 2.0, 0.0), (0.0, 0.0, 0.0))
+        self.assertFalse(emit0)
+        # Still stationary -> suppressed
+        emit1, _ = gate.check((1.005, 2.0, 0.005), (0.0, 0.0, 0.0))
+        self.assertFalse(emit1)
+        # Moved 5 cm -> emitted
+        emit2, delta2 = gate.check((1.05, 2.0, 0.0), (0.0, 0.0, 0.0))
+        self.assertTrue(emit2)
+        self.assertAlmostEqual(delta2["delta_dist_m"], 0.05, places=3)
+        # Rotated 0.10 rad in place -> emitted
+        emit3, delta3 = gate.check((1.05, 2.0, 0.10), (0.0, 0.0, 0.0))
+        self.assertTrue(emit3)
+        self.assertAlmostEqual(delta3["delta_yaw_rad"], 0.10, places=3)
+        # Stationary with always=True -> emitted
+        emit4, _ = gate.check((1.05, 2.0, 0.10), (0.0, 0.0, 0.0), always=True)
+        self.assertTrue(emit4)
+
+        # 360-bin LaserScan from -pi to +pi (bin 180 = 0 deg front, bin 270 = +90 deg left, bin 90 = -90 deg right)
+        ranges = [float("inf")] * 360
+        ranges[180] = 1.25
+        ranges[270] = 0.80
+        ranges[90] = 2.10
+        summary = summarize_laserscan(ranges, -math.pi, 2.0 * math.pi / 360.0, 0.25, 12.0)
+        self.assertEqual(summary["num_valid"], 3)
+        self.assertAlmostEqual(summary["min_range_m"], 0.80, places=3)
+        self.assertAlmostEqual(summary["sectors_m"]["front"], 1.25, places=3)
+        self.assertAlmostEqual(summary["sectors_m"]["left"], 0.80, places=3)
+        self.assertAlmostEqual(summary["sectors_m"]["right"], 2.10, places=3)
+        self.assertIsNone(summary["sectors_m"]["rear"])
+        # Verify strict JSON serialization (no NaN/Infinity literals)
+        encoded = json.dumps(summary, allow_nan=False)
+        self.assertIn("1.25", encoded)
+
 
 if __name__ == "__main__":
     unittest.main()

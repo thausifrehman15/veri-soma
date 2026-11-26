@@ -50,7 +50,8 @@ go2_slam_vlm/
 │   ├── launch_go2_slam_mapping.sh   # Stage 1: L1 LiDAR SLAM mapping + ArUco station capture
 │   ├── save_go2_map.sh              # Save SLAM map to maps/<name>.{pgm,yaml}
 │   ├── launch_go2_nav.sh            # Stage 2: Autonomous Nav2 + hybrid self-localization
-│   └── go2_goto_marker.py           # CLI/interactive Nav2 station dispatcher + 3-axis ArUco docking
+│   ├── go2_goto_marker.py           # CLI/interactive Nav2 station dispatcher + 3-axis ArUco docking
+│   └── go2_telemetry_logger.py      # Motion-gated LiDAR + IMU + map-frame pose logger (JSONL/CSV)
 ├── maps/                            # Saved maps & stations.yaml (gitignored)
 ├── tests/
 │   └── test_go2_slam_nav.py         # Unit tests
@@ -100,7 +101,21 @@ python3 scripts/go2_goto_marker.py --route 0 1 2 3 0
 ros2 service call /go2/relocalize std_srvs/srv/Trigger {}
 ```
 
-### 4. Live Sensors Only (No SLAM/Nav2)
+### 4. Log Live LiDAR + IMU + Map Pose (While Moving)
+Run in another terminal while SLAM or Nav2 is active to record synchronized 2D/3D LiDAR, Go2 body IMU, and `map -> base_link` pose whenever Go2 moves:
+```bash
+source /opt/ros/humble/setup.bash
+# Writes JSONL to logs/go2_telemetry_<timestamp>.jsonl whenever Go2 moves:
+python3 scripts/go2_telemetry_logger.py
+
+# With flat CSV summary + 10 Hz cap + downsampled 3D cloud:
+python3 scripts/go2_telemetry_logger.py --out logs/run1.jsonl --csv logs/run1.csv --hz 10 --include-3d-cloud
+
+# Stream raw JSON lines to stdout (for piping into a VLM process):
+python3 scripts/go2_telemetry_logger.py --stdout-json --no-file
+```
+
+### 5. Live Sensors Only (No SLAM/Nav2)
 ```bash
 ./scripts/launch_go2_rviz.sh --foxglove enP8p1s0
 # Offline mock test (no Go2 hardware required):

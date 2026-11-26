@@ -8,6 +8,7 @@ venv/
 
 # Local captures, maps & logs
 maps/
+logs/
 *.log
 *.bak
 .env

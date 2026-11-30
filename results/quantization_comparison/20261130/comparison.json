@@ -1,0 +1,622 @@
+{
+  "rows": [
+    {
+      "image": "00000478",
+      "Q8_0": {
+        "median_s": 1.3886836000001495,
+        "median_decode_ms": 481.948,
+        "median_prompt_ms": 827.501,
+        "median_tokens_s": 37.34842763376945,
+        "tokens": [
+          19,
+          19,
+          19,
+          19
+        ],
+        "counts": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "labels": [
+          {
+            "door": 1
+          },
+          {
+            "door": 1
+          },
+          {
+            "door": 1
+          },
+          {
+            "door": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "Q4_K_M": {
+        "median_s": 1.3384031519999553,
+        "median_decode_ms": 399.34950000000003,
+        "median_prompt_ms": 858.235,
+        "median_tokens_s": 45.07334180494409,
+        "tokens": [
+          19,
+          19,
+          19,
+          19
+        ],
+        "counts": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "labels": [
+          {
+            "door": 1
+          },
+          {
+            "door": 1
+          },
+          {
+            "door": 1
+          },
+          {
+            "door": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "first_reply_agreement": {
+        "old_labels": {
+          "door": 1
+        },
+        "new_labels": {
+          "door": 1
+        },
+        "same_label_counts": true,
+        "matched_box_iou": [
+          {
+            "label": "door",
+            "iou": 0.9002197802197802
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      }
+    },
+    {
+      "image": "00002190",
+      "Q8_0": {
+        "median_s": 3.308309791999818,
+        "median_decode_ms": 2396.8720000000003,
+        "median_prompt_ms": 823.0854999999999,
+        "median_tokens_s": 35.04578956903889,
+        "tokens": [
+          85,
+          85,
+          85,
+          85
+        ],
+        "counts": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "labels": [
+          {
+            "table": 1,
+            "chair": 3
+          },
+          {
+            "table": 1,
+            "chair": 3
+          },
+          {
+            "table": 1,
+            "chair": 3
+          },
+          {
+            "table": 1,
+            "chair": 3
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "Q4_K_M": {
+        "median_s": 2.8031246880000253,
+        "median_decode_ms": 1865.104,
+        "median_prompt_ms": 857.806,
+        "median_tokens_s": 42.89345644925849,
+        "tokens": [
+          81,
+          81,
+          81,
+          81
+        ],
+        "counts": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "labels": [
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "first_reply_agreement": {
+        "old_labels": {
+          "table": 1,
+          "chair": 3
+        },
+        "new_labels": {
+          "chair": 3,
+          "table": 1
+        },
+        "same_label_counts": true,
+        "matched_box_iou": [
+          {
+            "label": "table",
+            "iou": 0.9321682731285469
+          },
+          {
+            "label": "chair",
+            "iou": 0.7045557879421663
+          },
+          {
+            "label": "chair",
+            "iou": 0.7045557879421663
+          },
+          {
+            "label": "chair",
+            "iou": 0.667815893811412
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      }
+    },
+    {
+      "image": "00002214",
+      "Q8_0": {
+        "median_s": 2.05494622399965,
+        "median_decode_ms": 1155.8105,
+        "median_prompt_ms": 827.3924999999999,
+        "median_tokens_s": 36.33837709022773,
+        "tokens": [
+          43,
+          43,
+          43,
+          43
+        ],
+        "counts": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "labels": [
+          {
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "chair": 1,
+            "table": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "Q4_K_M": {
+        "median_s": 1.8252536800000598,
+        "median_decode_ms": 883.5515,
+        "median_prompt_ms": 852.3185,
+        "median_tokens_s": 43.00904480455998,
+        "tokens": [
+          39,
+          39,
+          39,
+          39
+        ],
+        "counts": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "labels": [
+          {
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "chair": 1,
+            "table": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "first_reply_agreement": {
+        "old_labels": {
+          "chair": 1,
+          "table": 1
+        },
+        "new_labels": {
+          "chair": 1,
+          "table": 1
+        },
+        "same_label_counts": true,
+        "matched_box_iou": [
+          {
+            "label": "chair",
+            "iou": 0.4999999999999999
+          },
+          {
+            "label": "table",
+            "iou": 0.7999999999999999
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      }
+    },
+    {
+      "image": "00002235",
+      "Q8_0": {
+        "median_s": 1.83959723199996,
+        "median_decode_ms": 931.9739999999999,
+        "median_prompt_ms": 831.0615,
+        "median_tokens_s": 37.554696164226286,
+        "tokens": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counts": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "labels": [
+          {
+            "chair": 2
+          },
+          {
+            "chair": 2
+          },
+          {
+            "chair": 2
+          },
+          {
+            "chair": 2
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "Q4_K_M": {
+        "median_s": 2.488868288000049,
+        "median_decode_ms": 1551.6365,
+        "median_prompt_ms": 850.3340000000001,
+        "median_tokens_s": 44.46965494361126,
+        "tokens": [
+          70,
+          70,
+          70,
+          70
+        ],
+        "counts": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "labels": [
+          {
+            "chair": 4
+          },
+          {
+            "chair": 4
+          },
+          {
+            "chair": 4
+          },
+          {
+            "chair": 4
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "first_reply_agreement": {
+        "old_labels": {
+          "chair": 2
+        },
+        "new_labels": {
+          "chair": 4
+        },
+        "same_label_counts": false,
+        "matched_box_iou": [
+          {
+            "label": "chair",
+            "iou": 0.8437333333333336
+          },
+          {
+            "label": "chair",
+            "iou": 0.8437333333333336
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "Q8_0": {
+        "median_s": 2.8929694560001735,
+        "median_decode_ms": 1973.8245,
+        "median_prompt_ms": 819.4285,
+        "median_tokens_s": 36.9843957801813,
+        "tokens": [
+          74,
+          74,
+          74,
+          74
+        ],
+        "counts": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "labels": [
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "Q4_K_M": {
+        "median_s": 2.587421023999923,
+        "median_decode_ms": 1652.4155,
+        "median_prompt_ms": 849.4585,
+        "median_tokens_s": 44.17800524835786,
+        "tokens": [
+          74,
+          74,
+          74,
+          74
+        ],
+        "counts": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "labels": [
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          },
+          {
+            "chair": 3,
+            "table": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "first_reply_agreement": {
+        "old_labels": {
+          "chair": 3,
+          "table": 1
+        },
+        "new_labels": {
+          "chair": 3,
+          "table": 1
+        },
+        "same_label_counts": true,
+        "matched_box_iou": [
+          {
+            "label": "chair",
+            "iou": 0.670045045045045
+          },
+          {
+            "label": "chair",
+            "iou": 0.8780036968576715
+          },
+          {
+            "label": "chair",
+            "iou": 0.0
+          },
+          {
+            "label": "table",
+            "iou": 0.7567567567567569
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      }
+    },
+    {
+      "image": "person_chair",
+      "Q8_0": {
+        "median_s": 2.431289999999535,
+        "median_decode_ms": 1529.9025000000001,
+        "median_prompt_ms": 819.2235000000001,
+        "median_tokens_s": 37.91094078122619,
+        "tokens": [
+          59,
+          59,
+          59,
+          59
+        ],
+        "counts": [
+          3,
+          3,
+          3,
+          3
+        ],
+        "labels": [
+          {
+            "person": 1,
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "person": 1,
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "person": 1,
+            "chair": 1,
+            "table": 1
+          },
+          {
+            "person": 1,
+            "chair": 1,
+            "table": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "Q4_K_M": {
+        "median_s": 2.68170316800024,
+        "median_decode_ms": 1748.0095000000001,
+        "median_prompt_ms": 843.9175,
+        "median_tokens_s": 44.622202414051685,
+        "tokens": [
+          79,
+          79,
+          79,
+          79
+        ],
+        "counts": [
+          4,
+          4,
+          4,
+          4
+        ],
+        "labels": [
+          {
+            "chair": 1,
+            "person": 1,
+            "table": 1,
+            "door": 1
+          },
+          {
+            "chair": 1,
+            "person": 1,
+            "table": 1,
+            "door": 1
+          },
+          {
+            "chair": 1,
+            "person": 1,
+            "table": 1,
+            "door": 1
+          },
+          {
+            "chair": 1,
+            "person": 1,
+            "table": 1,
+            "door": 1
+          }
+        ],
+        "valid": 4,
+        "raw_variants": 1
+      },
+      "first_reply_agreement": {
+        "old_labels": {
+          "person": 1,
+          "chair": 1,
+          "table": 1
+        },
+        "new_labels": {
+          "chair": 1,
+          "person": 1,
+          "table": 1,
+          "door": 1
+        },
+        "same_label_counts": false,
+        "matched_box_iou": [
+          {
+            "label": "person",
+            "iou": 0.719405691038935
+          },
+          {
+            "label": "chair",
+            "iou": 0.6155124653739606
+          },
+          {
+            "label": "table",
+            "iou": 0.9417129262490086
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      }
+    }
+  ],
+  "previews": "C:\\Users\\Maggie77\\Documents\\ChatGPT\\VLM\\runtime\\quantization_compare\\20261130T142433_q8_q4_kxhBg3\\previews"
+}

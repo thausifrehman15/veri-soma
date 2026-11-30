@@ -1,0 +1,29 @@
+[
+  {
+    "image": "00000478",
+    "blocking_full_s": 1.365674608000063,
+    "first_box_s": 1.3490305920004175,
+    "first_published_s": 1.3544049919996723,
+    "stream_full_s": 1.3751287040004172,
+    "same_raw_outputs": true,
+    "boxes": 1
+  },
+  {
+    "image": "chairs_wall",
+    "blocking_full_s": 2.833285568000065,
+    "first_box_s": 1.338853631999882,
+    "first_published_s": 1.3467759199998,
+    "stream_full_s": 2.8252014559998315,
+    "same_raw_outputs": true,
+    "boxes": 4
+  },
+  {
+    "image": "person_chair",
+    "blocking_full_s": 2.406110911999349,
+    "first_box_s": 1.3660872959999324,
+    "first_published_s": 1.3770972160000383,
+    "stream_full_s": 2.393946703999518,
+    "same_raw_outputs": true,
+    "boxes": 3
+  }
+]

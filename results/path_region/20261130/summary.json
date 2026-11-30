@@ -1,0 +1,128 @@
+{
+  "source": "/home/unitree/VLM_Go2/runtime/live/qwen3_20261130T172639Z_A922uO/view/analysis.json",
+  "input_sha256": "31cde37f4b98b03624bed2c79ec2352f3eabe08a81e0eb6f020d6954a5965997",
+  "floor_refinement": {
+    "status": "ok",
+    "method": "vlm_roi_cpu_grabcut",
+    "processing_ms": 152.6,
+    "working_size": [
+      320,
+      180
+    ],
+    "components_before_filter": 2,
+    "min_area_fraction": 0.04
+  },
+  "outer_vertices": 26,
+  "holes": 0,
+  "area_fraction": 0.1775,
+  "polygon_1000": [
+    [
+      3,
+      711
+    ],
+    [
+      3,
+      744
+    ],
+    [
+      994,
+      744
+    ],
+    [
+      994,
+      594
+    ],
+    [
+      975,
+      539
+    ],
+    [
+      900,
+      556
+    ],
+    [
+      891,
+      528
+    ],
+    [
+      794,
+      517
+    ],
+    [
+      797,
+      711
+    ],
+    [
+      612,
+      611
+    ],
+    [
+      612,
+      589
+    ],
+    [
+      641,
+      594
+    ],
+    [
+      641,
+      500
+    ],
+    [
+      528,
+      500
+    ],
+    [
+      522,
+      550
+    ],
+    [
+      481,
+      517
+    ],
+    [
+      309,
+      483
+    ],
+    [
+      297,
+      528
+    ],
+    [
+      269,
+      528
+    ],
+    [
+      259,
+      578
+    ],
+    [
+      191,
+      639
+    ],
+    [
+      88,
+      633
+    ],
+    [
+      103,
+      611
+    ],
+    [
+      100,
+      567
+    ],
+    [
+      56,
+      550
+    ],
+    [
+      62,
+      678
+    ]
+  ],
+  "labels": [
+    "path"
+  ],
+  "navigation_valid": false
+}

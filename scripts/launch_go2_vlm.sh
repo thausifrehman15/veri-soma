@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Launch the SOMA-Fuse ROS 2 Cognitive Agent Node alongside Stage 1 SLAM or Stage 2 Nav2.
+# Launch the VERI-SOMA ROS 2 Cognitive Agent Node alongside Stage 1 SLAM or Stage 2 Nav2 (powered by Qwen3-VL).
 #
 # Examples:
-#   # Stage 1 semantic + felt-hazard mapping (local Ollama on Jetson Orin):
-#   OLLAMA_MAX_LOADED_MODELS=1 ./scripts/launch_go2_vlm.sh --mode map --model qwen2.5vl:3b
+#   # Option A — Onboard CUDA llama.cpp (Qwen3-VL-2B Q8_0 + FP16 mmproj, compact 2D boxes + irregular floor Path):
+#   ./scripts/launch_go2_vlm.sh --backend llama_cpp --url http://127.0.0.1:8080 --model qwen3vl-2b --mode map
+#
+#   # Option B — Stage 1 semantic + felt-hazard mapping (local Ollama Qwen3-VL-2B on Jetson Orin):
+#   OLLAMA_MAX_LOADED_MODELS=1 ./scripts/launch_go2_vlm.sh --mode map --model qwen3-vl:2b
 #
 #   # Stage 2 natural-language navigation + calibrated oversight with trained PyTorch checkpoints:
-#   ./scripts/launch_go2_vlm.sh --mode navigate --model go2-soma-vlm --map-yaml maps/room.yaml \
+#   ./scripts/launch_go2_vlm.sh --mode navigate --model qwen3-vl:2b --map-yaml maps/room.yaml \
 #       --cogfuse-ckpt checkpoints/cogfuse_world_model.pt --policy-ckpt checkpoints/oversight_policy.pt
 #
-#   # Remote GPU laptop (vLLM / Ollama / OpenAI-compatible):
-#   ./scripts/launch_go2_vlm.sh --backend openai --url http://192.168.1.50:8000/v1 --model Qwen/Qwen2.5-VL-3B-Instruct
+#   # Remote GPU laptop (vLLM / llama-server / OpenAI-compatible Qwen3-VL):
+#   ./scripts/launch_go2_vlm.sh --backend openai --url http://192.168.1.50:8000/v1 --model Qwen/Qwen3-VL-2B-Instruct
 #
-#   # Offline mock mode (no Ollama or robot needed):
+#   # Offline mock mode (no model server or robot needed):
 #   ./scripts/launch_go2_vlm.sh --backend mock --mode navigate
 
 set -euo pipefail

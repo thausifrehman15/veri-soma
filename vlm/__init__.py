@@ -1,6 +1,16 @@
 """VERI-SOMA: Physically Verified Somatic-Semantic Mapping & Cognitive Fusion package."""
 
-from .vlm_client import BaseVLMClient, MockVLMClient, OllamaVLMClient, OpenAICompatVLMClient, VLMConfig, VLMResponse, create_vlm_client
+from .vlm_client import (
+    BaseVLMClient,
+    LlamaCppQwen3VLMClient,
+    MockVLMClient,
+    OllamaVLMClient,
+    OpenAICompatVLMClient,
+    VLMConfig,
+    VLMResponse,
+    convert_qwen3_detections_to_soma,
+    create_vlm_client,
+)
 from .sensor_context import (
     CrossModalDisagreementEngine,
     DisagreementResult,
@@ -16,14 +26,22 @@ from .sensor_context import (
     verify_and_filter_vlm_objects,
 )
 from .semantic_map import SemanticMapStore
-from .cogfuse_model import (
-    OVERSIGHT_ACTIONS,
-    CogFuseWorldModel,
-    CognitiveDecision,
-    OversightPolicyNet,
-    SafetyShield,
-    SomaCognitiveEngine,
-)
+try:
+    from .cogfuse_model import (
+        OVERSIGHT_ACTIONS,
+        CogFuseWorldModel,
+        CognitiveDecision,
+        OversightPolicyNet,
+        SafetyShield,
+        SomaCognitiveEngine,
+    )
+except ImportError:
+    OVERSIGHT_ACTIONS = ()  # type: ignore[assignment]
+    CogFuseWorldModel = None  # type: ignore[assignment]
+    CognitiveDecision = None  # type: ignore[assignment]
+    OversightPolicyNet = None  # type: ignore[assignment]
+    SafetyShield = None  # type: ignore[assignment]
+    SomaCognitiveEngine = None  # type: ignore[assignment]
 
 __all__ = [
     "BaseVLMClient",
@@ -36,6 +54,7 @@ __all__ = [
     "IMUKeyframeGate",
     "IMUStabilityMonitor",
     "IMUStatus",
+    "LlamaCppQwen3VLMClient",
     "MockVLMClient",
     "OVERSIGHT_ACTIONS",
     "OllamaVLMClient",
@@ -48,6 +67,7 @@ __all__ = [
     "VLMConfig",
     "VLMResponse",
     "build_multimodal_prompt_context",
+    "convert_qwen3_detections_to_soma",
     "create_vlm_client",
     "detect_straight_pathway_from_scan",
     "project_vlm_object_to_map",

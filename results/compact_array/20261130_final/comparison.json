@@ -1,0 +1,323 @@
+{
+  "rows": [
+    {
+      "image": "00000478",
+      "agreement": {
+        "old_labels": {
+          "door": 1
+        },
+        "new_labels": {
+          "door": 1
+        },
+        "same_label_counts": true,
+        "matched_box_iou": [
+          {
+            "label": "door",
+            "iou": 0.9343152570110838
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      },
+      "light_four": {
+        "median_s": 2.011401792000015,
+        "tokens": [
+          30,
+          30,
+          30
+        ],
+        "valid": 3,
+        "counts": [
+          1,
+          1,
+          1
+        ],
+        "raw_replies_identical": true
+      },
+      "array_four": {
+        "median_s": 1.3800193600000057,
+        "tokens": [
+          19,
+          19,
+          19
+        ],
+        "valid": 3,
+        "counts": [
+          1,
+          1,
+          1
+        ],
+        "raw_replies_identical": true
+      },
+      "new_empty_regression": false
+    },
+    {
+      "image": "00002190",
+      "agreement": {
+        "old_labels": {},
+        "new_labels": {
+          "table": 1,
+          "chair": 3
+        },
+        "same_label_counts": false,
+        "matched_box_iou": [],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      },
+      "light_four": {
+        "median_s": 0.9789695680001387,
+        "tokens": [
+          2,
+          2,
+          2
+        ],
+        "valid": 3,
+        "counts": [
+          0,
+          0,
+          0
+        ],
+        "raw_replies_identical": true
+      },
+      "array_four": {
+        "median_s": 3.335240447999695,
+        "tokens": [
+          85,
+          85,
+          85
+        ],
+        "valid": 3,
+        "counts": [
+          4,
+          4,
+          4
+        ],
+        "raw_replies_identical": true
+      },
+      "new_empty_regression": false
+    },
+    {
+      "image": "00002214",
+      "agreement": {
+        "old_labels": {},
+        "new_labels": {
+          "chair": 1,
+          "table": 1
+        },
+        "same_label_counts": false,
+        "matched_box_iou": [],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      },
+      "light_four": {
+        "median_s": 0.9788578239999879,
+        "tokens": [
+          2,
+          2,
+          2
+        ],
+        "valid": 3,
+        "counts": [
+          0,
+          0,
+          0
+        ],
+        "raw_replies_identical": true
+      },
+      "array_four": {
+        "median_s": 2.0526195200000075,
+        "tokens": [
+          43,
+          43,
+          43
+        ],
+        "valid": 3,
+        "counts": [
+          2,
+          2,
+          2
+        ],
+        "raw_replies_identical": true
+      },
+      "new_empty_regression": false
+    },
+    {
+      "image": "00002235",
+      "agreement": {
+        "old_labels": {
+          "chair": 2
+        },
+        "new_labels": {
+          "chair": 2
+        },
+        "same_label_counts": true,
+        "matched_box_iou": [
+          {
+            "label": "chair",
+            "iou": 0.8475239661920697
+          },
+          {
+            "label": "chair",
+            "iou": 0.8475239661920697
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      },
+      "light_four": {
+        "median_s": 2.7852055680000376,
+        "tokens": [
+          57,
+          57,
+          57
+        ],
+        "valid": 3,
+        "counts": [
+          2,
+          2,
+          2
+        ],
+        "raw_replies_identical": true
+      },
+      "array_four": {
+        "median_s": 1.8122204800001782,
+        "tokens": [
+          36,
+          36,
+          36
+        ],
+        "valid": 3,
+        "counts": [
+          2,
+          2,
+          2
+        ],
+        "raw_replies_identical": true
+      },
+      "new_empty_regression": false
+    },
+    {
+      "image": "chairs_wall",
+      "agreement": {
+        "old_labels": {
+          "chair": 3,
+          "table": 1
+        },
+        "new_labels": {
+          "chair": 3,
+          "table": 1
+        },
+        "same_label_counts": true,
+        "matched_box_iou": [
+          {
+            "label": "chair",
+            "iou": 0.8268560144531742
+          },
+          {
+            "label": "chair",
+            "iou": 0.9800000000000002
+          },
+          {
+            "label": "chair",
+            "iou": 0.865904990980156
+          },
+          {
+            "label": "table",
+            "iou": 0.6841269841269839
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      },
+      "light_four": {
+        "median_s": 4.4198517439999705,
+        "tokens": [
+          114,
+          114,
+          114
+        ],
+        "valid": 3,
+        "counts": [
+          4,
+          4,
+          4
+        ],
+        "raw_replies_identical": true
+      },
+      "array_four": {
+        "median_s": 2.835612511999898,
+        "tokens": [
+          74,
+          74,
+          74
+        ],
+        "valid": 3,
+        "counts": [
+          4,
+          4,
+          4
+        ],
+        "raw_replies_identical": true
+      },
+      "new_empty_regression": false
+    },
+    {
+      "image": "person_chair",
+      "agreement": {
+        "old_labels": {
+          "chair": 1,
+          "person": 1,
+          "table": 1
+        },
+        "new_labels": {
+          "person": 1,
+          "chair": 1,
+          "table": 1
+        },
+        "same_label_counts": true,
+        "matched_box_iou": [
+          {
+            "label": "chair",
+            "iou": 0.8458853268065643
+          },
+          {
+            "label": "person",
+            "iou": 0.8062323036808342
+          },
+          {
+            "label": "table",
+            "iou": 0.8325106065053233
+          }
+        ],
+        "meaning": "Agreement between two predictions, not accuracy against human truth"
+      },
+      "light_four": {
+        "median_s": 3.4605945280000014,
+        "tokens": [
+          86,
+          86,
+          86
+        ],
+        "valid": 3,
+        "counts": [
+          3,
+          3,
+          3
+        ],
+        "raw_replies_identical": true
+      },
+      "array_four": {
+        "median_s": 2.3770528000000013,
+        "tokens": [
+          59,
+          59,
+          59
+        ],
+        "valid": 3,
+        "counts": [
+          3,
+          3,
+          3
+        ],
+        "raw_replies_identical": true
+      },
+      "new_empty_regression": false
+    }
+  ],
+  "previews": "C:\\Users\\Maggie77\\Documents\\ChatGPT\\VLM\\runtime\\compact_array_compare\\20261130T135110_compact_array_v3\\previews"
+}

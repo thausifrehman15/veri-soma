@@ -1,0 +1,30 @@
+{
+  "binary": "runtime/llama_cpp/bin/llama-server",
+  "flags": [
+    "-m",
+    "models/Qwen2-VL-2B-Instruct-GGUF/Qwen2-VL-2B-Instruct-Q4_K_M.gguf",
+    "--mmproj",
+    "models/Qwen2-VL-2B-Instruct-GGUF/mmproj-Qwen2-VL-2B-Instruct-F16.gguf",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "44925",
+    "--alias",
+    "qwen2vl-2b",
+    "--parallel",
+    "1",
+    "-c",
+    "4096",
+    "-t",
+    "6",
+    "-ngl",
+    "99",
+    "--image-min-tokens",
+    "64",
+    "--image-max-tokens",
+    "256",
+    "-fa",
+    "on"
+  ],
+  "source_commit": "c406f4367e19bea7930e7f74e1984c9acc6d44bf"
+}

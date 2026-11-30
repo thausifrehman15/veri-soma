@@ -71,9 +71,19 @@ class Go2SomaFuseTests(unittest.TestCase):
             imu_ok,
             GeoStatus(frame="map", sectors_m={"front": 2.4}),
             None,
-            {"scene_summary": "Lab corridor", "objects": [{"label": "desk", "x_norm": 0.65, "approx_dist_m": 2.1}]},
+            {
+                "scene_summary": "Lab corridor",
+                "objects": [
+                    {"label": "door", "state": "open", "x_norm": 0.25, "approx_dist_m": 2.1, "bbox_1000": [120, 140, 380, 820]},
+                    {"label": "desk", "x_norm": 0.65, "approx_dist_m": 2.1},
+                ],
+                "floor_path": {
+                    "polygon_normalized": [[0.15, 0.65], [0.85, 0.65], [0.92, 0.96], [0.08, 0.96]],
+                    "polygon_holes_normalized": [[[0.45, 0.72], [0.55, 0.72], [0.55, 0.84], [0.45, 0.84]]],
+                },
+            },
             latency_ms=1450.0,
-            model_name="qwen2.5vl:3b",
+            model_name="qwen3-vl:2b",
             inferring=False,
         )
         self.assertIsNotNone(hud)
@@ -251,7 +261,7 @@ class Go2SomaFuseTests(unittest.TestCase):
             captured["ollama_json"] = json
             return _FakeResp({"message": {"content": '{"scene_summary":"ok","confidence":0.84}'}})
 
-        ol = create_vlm_client(VLMConfig(backend="ollama", model="qwen2.5vl:3b"), post_fn=fake_ollama_post)
+        ol = create_vlm_client(VLMConfig(backend="ollama", model="qwen3-vl:2b"), post_fn=fake_ollama_post)
         r_ol = ol.query(img, "sys", "usr")
         self.assertTrue(r_ol.ok)
         self.assertTrue(captured["ollama_url"].endswith("/api/chat"))
@@ -267,6 +277,41 @@ class Go2SomaFuseTests(unittest.TestCase):
         self.assertTrue(r_oa.ok)
         self.assertEqual(r_oa.parsed["scene_summary"], "oai_ok")
         self.assertEqual(captured["oai_headers"]["Authorization"], "Bearer k")
+
+        # Verify onboard CUDA llama.cpp Qwen3-VL compact-array grounding + door overlap suppression + GrabCut floor path
+        synth_bgr = np.full((360, 640, 3), 210, dtype=np.uint8)
+        synth_bgr[200:, :] = (140, 145, 150)  # textured floor band for GrabCut seed
+        synth_bgr[205::4, ::4] = (132, 138, 144)
+
+        def fake_llama_cpp_post(url, json=None, headers=None, timeout=None):
+            captured["llama_url"] = url
+            captured["llama_payload"] = json
+            raw_compact = (
+                '[["open door",100,120,300,820],'
+                '["closed door",150,140,290,800],'
+                '["chair",650,450,850,820],'
+                '["path",80,580,920,980]]'
+            )
+            return _FakeResp({"choices": [{"message": {"content": raw_compact}, "finish_reason": "stop"}]})
+
+        lc = create_vlm_client(
+            VLMConfig(backend="llama_cpp", base_url="http://127.0.0.1:8080", model="qwen3vl-2b", qwen3_profile="scene_path"),
+            post_fn=fake_llama_cpp_post,
+        )
+        r_lc = lc.query(synth_bgr, "sys", "TELEMETRY_JSON: {}\nTASK: go to chair")
+        self.assertTrue(r_lc.ok)
+        self.assertEqual(r_lc.backend, "llama_cpp")
+        self.assertTrue(captured["llama_url"].endswith("/v1/chat/completions"))
+        self.assertIn("grammar", captured["llama_payload"])
+        # Overlapping 2nd door is suppressed by non_overlapping_doors; first open door + chair remain
+        labels_states = [(o["label"], o["state"]) for o in r_lc.parsed["objects"]]
+        self.assertEqual(labels_states, [("door", "open"), ("chair", "none")])
+        self.assertEqual(r_lc.parsed["objects"][0]["bbox_1000"], [100, 120, 300, 820])
+        self.assertAlmostEqual(r_lc.parsed["objects"][0]["x_norm"], 0.20, places=3)
+        self.assertEqual(r_lc.parsed["action"], "navigate_landmark")
+        self.assertEqual(r_lc.parsed["target_label"], "chair")
+        self.assertIn("floor_path", r_lc.parsed)
+        self.assertGreaterEqual(len(r_lc.parsed["floor_path"]["polygon_1000"]), 3)
 
     def test_pytorch_cogfuse_rl_qlora_export_and_ablation_pipeline(self):
         from training.dataset_utils import generate_synthetic_episodes

@@ -1,0 +1,7 @@
+"""Pure Qwen3-VL grounding, streaming, static gate, door layout, and CPU GrabCut floor refinement."""
+from pathlib import Path
+import sys
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)

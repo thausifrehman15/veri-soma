@@ -1,0 +1,170 @@
+[
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 114,
+    "scene_checked_age_s": 0.124519456,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 16.787825535999218,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 120,
+    "scene_checked_age_s": 0.081806272,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 17.85803353600022,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 123,
+    "scene_checked_age_s": 0.087133824,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 18.90757900799963,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 129,
+    "scene_checked_age_s": 0.115375136,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 19.945453504000398,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 135,
+    "scene_checked_age_s": 0.0790368,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 20.99104444800014,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 141,
+    "scene_checked_age_s": 0.08475584,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 22.025903775999723,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 144,
+    "scene_checked_age_s": 0.114642176,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 23.057946111999627,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 150,
+    "scene_checked_age_s": 0.11989904,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 24.109235488000195,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 156,
+    "scene_checked_age_s": 0.083321504,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 25.14586963200054,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 162,
+    "scene_checked_age_s": 0.114266336,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 26.176013952000176,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 165,
+    "scene_checked_age_s": 0.086577152,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 27.21107318400027,
+    "labels": [
+      "door"
+    ]
+  },
+  {
+    "input_sequence": 32,
+    "status": "ok",
+    "inference_paused": true,
+    "scene_unchanged": true,
+    "scene_checked_sequence": 171,
+    "scene_checked_age_s": 0.079461184,
+    "awaiting_new_result": false,
+    "inference_s": 1.7640884800002823,
+    "server_image_age_s": 28.265554751999844,
+    "labels": [
+      "door"
+    ]
+  }
+]

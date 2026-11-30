@@ -1,10 +1,10 @@
-# External GPU workstation dependencies for Model 2 (Qwen2.5-VL-3B 4-bit QLoRA fine-tuning)
+# External GPU workstation dependencies for Model 2 (Qwen3-VL-2B-Instruct 4-bit QLoRA fine-tuning)
 # Do NOT install globally on Jetson Orin; use a dedicated venv on your training GPU machine:
 #   python3 -m venv .venv_gpu && .venv_gpu/bin/pip install -r training/requirements_gpu.txt
 torch>=2.4.0
-transformers>=4.49.0
+transformers>=4.57.0
 peft>=0.14.0
 bitsandbytes>=0.45.0
 accelerate>=1.2.0
-qwen-vl-utils>=0.0.8
+qwen-vl-utils>=0.0.10
 pillow>=10.0.0

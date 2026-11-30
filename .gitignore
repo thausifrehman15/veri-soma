@@ -6,9 +6,13 @@ __pycache__/
 venv/
 .venv/
 
-# Local captures, maps & logs
+# Local captures, maps, datasets, checkpoints & logs
 maps/
 logs/
+datasets/
+checkpoints/
+.venv_gpu/
+*.gguf
 *.log
 *.bak
 .env

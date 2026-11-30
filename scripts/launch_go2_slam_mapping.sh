@@ -8,14 +8,34 @@
 #   IDs 1-4 = Navigation stations / landmarks
 #
 # Usage:
-#   ./scripts/launch_go2_slam_mapping.sh [--foxglove|--rviz|--both|--headless] [--foxglove-port 8766] [MARKER_IDS=0,1,2,3,4] [DDS_IFACE=enP8p1s0] [ARUCO_DICT=DICT_6X6_250] [MARKER_SIZE=0.06]
+#   ./scripts/launch_go2_slam_mapping.sh [--foxglove|--rviz|--both|--headless] [--ekf] [--foxglove-port 8766] [MARKER_IDS=0,1,2,3,4] [DDS_IFACE=enP8p1s0] [ARUCO_DICT=DICT_6X6_250] [MARKER_SIZE=0.06]
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${REPO_ROOT}/scripts/_go2_viz_common.sh"
 
-parse_viz_args "$@"
+USE_EKF=0
+ENABLE_CMD_VEL=1
+SLAM_ARGS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --ekf)
+            USE_EKF=1
+            shift
+            ;;
+        --no-cmd-vel)
+            ENABLE_CMD_VEL=0
+            shift
+            ;;
+        *)
+            SLAM_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+parse_viz_args "${SLAM_ARGS[@]}"
 MARKER_IDS="${POSITIONAL_ARGS[0]:-0,1,2,3,4}"
 IFACE="${POSITIONAL_ARGS[1]:-enP8p1s0}"
 ARUCO_DICT="${POSITIONAL_ARGS[2]:-DICT_6X6_250}"
@@ -40,6 +60,15 @@ echo "1/4 Starting robot_state_publisher (Go2 URDF)..."
 ros2 run robot_state_publisher robot_state_publisher --ros-args -p robot_description:="${URDF_CONTENT}" &
 RSP_PID=$!
 
+BRIDGE_EXTRA=()
+EKF_PID=""
+if [ "${ENABLE_CMD_VEL}" -eq 1 ]; then
+    BRIDGE_EXTRA+=(--enable-cmd-vel)
+fi
+if [ "${USE_EKF}" -eq 1 ]; then
+    BRIDGE_EXTRA+=(--use-ekf)
+fi
+
 echo "2/4 Starting Go2 SLAM + ArUco station capture bridge (iface=${IFACE}, dict=${ARUCO_DICT}, size=${MARKER_SIZE}m, ids='${MARKER_IDS}')..."
 python3 "${REPO_ROOT}/ros2_rviz/go2_rviz_bridge.py" \
     --iface "${IFACE}" \
@@ -47,8 +76,15 @@ python3 "${REPO_ROOT}/ros2_rviz/go2_rviz_bridge.py" \
     --marker-size "${MARKER_SIZE}" \
     --stations-yaml "maps/stations.yaml" \
     --marker-ids "${MARKER_IDS}" \
-    --fresh-stations &
+    --fresh-stations \
+    "${BRIDGE_EXTRA[@]}" &
 BRIDGE_PID=$!
+
+if [ "${USE_EKF}" -eq 1 ]; then
+    echo "2b/4 Starting robot_localization EKF (/go2/odom + /go2/imu -> odom->base_link TF)..."
+    ros2 run robot_localization ekf_node --ros-args --params-file "${REPO_ROOT}/ros2_rviz/ekf_go2_params.yaml" &
+    EKF_PID=$!
+fi
 
 echo "3/4 Starting slam_toolbox (online async SLAM)..."
 ros2 launch slam_toolbox online_async_launch.py \
@@ -60,11 +96,11 @@ cleanup() {
     echo "Stopping SLAM mapping stack..."
     stop_foxglove_bridge
     pkill -INT -P "${SLAM_PID}" 2>/dev/null || true
-    kill -INT "${SLAM_PID}" "${BRIDGE_PID}" "${RSP_PID}" 2>/dev/null || true
+    kill -INT "${SLAM_PID}" "${BRIDGE_PID}" "${RSP_PID}" ${EKF_PID:+"${EKF_PID}"} 2>/dev/null || true
     sleep 1
     pkill -TERM -P "${SLAM_PID}" 2>/dev/null || true
-    kill -TERM "${SLAM_PID}" "${BRIDGE_PID}" "${RSP_PID}" 2>/dev/null || true
-    wait "${SLAM_PID}" "${BRIDGE_PID}" "${RSP_PID}" 2>/dev/null || true
+    kill -TERM "${SLAM_PID}" "${BRIDGE_PID}" "${RSP_PID}" ${EKF_PID:+"${EKF_PID}"} 2>/dev/null || true
+    wait "${SLAM_PID}" "${BRIDGE_PID}" "${RSP_PID}" ${EKF_PID:+"${EKF_PID}"} 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 

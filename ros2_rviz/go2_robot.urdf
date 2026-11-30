@@ -48,6 +48,13 @@
     <origin xyz="0.300 0.0 0.030" rpy="0 0 0"/>
   </joint>
 
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+  </joint>
+
   <!-- ==================== FR LEG (motor_state[0..2]) ==================== -->
   <joint name="FR_hip_joint" type="revolute">
     <parent link="base_link"/>

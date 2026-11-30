@@ -81,8 +81,8 @@ select_viz_mode_if_needed() {
 start_foxglove_bridge() {
     # Curated whitelist covering Go2 URDF, SLAM map, self-filtered LiDAR, compressed ArUco camera,
     # captured station markers, Nav2 plans/costmaps, and core Unitree telemetry.
-    local topic_wl="['/tf','/tf_static','/robot_description','/joint_states','/map','/map_metadata','/scan','/go2/.*','/plan','/particle_cloud','/local_costmap/costmap','/global_costmap/costmap','/initialpose','/goal_pose','/cmd_vel','/lf/sportmodestate','/utlidar/(cloud_deskewed|robot_odom|imu|height_map)']"
-    local client_wl="['/initialpose','/goal_pose','/cmd_vel','/clicked_point']"
+    local topic_wl="['/tf','/tf_static','/robot_description','/joint_states','/map','/map_metadata','/scan','/go2/.*','/odometry/filtered','/plan','/particle_cloud','/local_costmap/costmap','/global_costmap/costmap','/initialpose','/goal_pose','/cmd_vel','/lf/sportmodestate','/utlidar/(cloud_deskewed|robot_odom|imu|height_map)']"
+    local client_wl="['/initialpose','/goal_pose','/cmd_vel','/clicked_point','/go2/vlm/command','/go2/vlm/human_response']"
 
     echo "Starting foxglove_bridge on ws://0.0.0.0:${FOXGLOVE_PORT}..."
     ros2 launch foxglove_bridge foxglove_bridge_launch.xml \

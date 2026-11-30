@@ -1,0 +1,40 @@
+# robot_localization EKF configuration for Unitree Go2 (2D SLAM + Nav2 + SOMA-Fuse)
+# Fuses /go2/odom body linear velocities (vx, vy) with /go2/imu orientation (yaw),
+# angular velocity (vyaw), and gravity-removed forward acceleration (ax).
+ekf_filter_node:
+  ros__parameters:
+    use_sim_time: false
+    frequency: 50.0
+    sensor_timeout: 0.2
+    two_d_mode: true
+    publish_tf: true
+    publish_acceleration: false
+
+    map_frame: map
+    odom_frame: odom
+    base_link_frame: base_link
+    world_frame: odom
+
+    # Fuse /go2/odom absolute pose (x, y, yaw from 150Hz /utlidar/robot_odom) + body twist (vx, vy)
+    # so EKF stays 100% phase-aligned with /utlidar/cloud_deskewed during fast rotations!
+    odom0: /go2/odom
+    odom0_config: [true,  true,  false,
+                   false, false, true,
+                   true,  true,  false,
+                   false, false, false,
+                   false, false, false]
+    odom0_queue_size: 10
+    odom0_differential: false
+    odom0_relative: false
+
+    # Fuse /go2/imu angular velocity (vyaw) + forward linear acceleration (ax) without fighting L1 yaw zero
+    imu0: /go2/imu
+    imu0_config: [false, false, false,
+                  false, false, false,
+                  false, false, false,
+                  false, false, true,
+                  true,  false, false]
+    imu0_queue_size: 20
+    imu0_differential: false
+    imu0_relative: true
+    imu0_remove_gravitational_acceleration: true

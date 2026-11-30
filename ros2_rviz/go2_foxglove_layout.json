@@ -44,6 +44,9 @@
         "/go2/aruco_markers": {
           "visible": true
         },
+        "/go2/vlm/markers": {
+          "visible": true
+        },
         "/plan": {
           "visible": true,
           "lineWidth": 0.05
@@ -100,10 +103,22 @@
         "poseEstimateThetaDeviation": 0.26179939
       }
     },
+    "Image!go2_vlm_hud": {
+      "imageMode": {
+        "imageTopic": "/go2/vlm/annotated_image/compressed"
+      }
+    },
     "Image!go2_aruco_cam": {
       "imageMode": {
         "imageTopic": "/go2/camera/aruco_image/compressed"
       }
+    },
+    "RawMessages!go2_vlm_scene": {
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "topicPath": "/go2/vlm/scene"
     },
     "Teleop!go2_teleop": {
       "topic": "/cmd_vel",
@@ -134,12 +149,22 @@
   "layout": {
     "first": "3D!go2_slam",
     "second": {
-      "first": "Image!go2_aruco_cam",
-      "second": "Teleop!go2_teleop",
+      "first": {
+        "first": "Image!go2_vlm_hud",
+        "second": "Image!go2_aruco_cam",
+        "direction": "row",
+        "splitPercentage": 55
+      },
+      "second": {
+        "first": "RawMessages!go2_vlm_scene",
+        "second": "Teleop!go2_teleop",
+        "direction": "row",
+        "splitPercentage": 58
+      },
       "direction": "column",
-      "splitPercentage": 68
+      "splitPercentage": 58
     },
     "direction": "row",
-    "splitPercentage": 66
+    "splitPercentage": 60
   }
 }

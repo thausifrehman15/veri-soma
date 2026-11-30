@@ -27,9 +27,9 @@ if [ -f /home/unitree/unitree-stock/unitree_ros2/cyclonedds_ws/install/setup.bas
 fi
 set -u
 
-BRIDGE_ARGS=(--iface "${IFACE}")
+BRIDGE_ARGS=(--iface "${IFACE}" --enable-cmd-vel)
 if [ "${IFACE}" = "--mock" ]; then
-    BRIDGE_ARGS=(--mock)
+    BRIDGE_ARGS=(--mock --enable-cmd-vel)
     unset CYCLONEDDS_URI || true
 else
     export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp

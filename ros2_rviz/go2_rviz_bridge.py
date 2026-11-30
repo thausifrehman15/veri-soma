@@ -34,7 +34,7 @@ import numpy as np
 import rclpy
 import yaml
 from builtin_interfaces.msg import Time as BuiltinTime
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, TransformStamped, Twist
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, TransformStamped, Twist, TwistStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.duration import Duration
@@ -42,7 +42,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time as RclTime
-from sensor_msgs.msg import CompressedImage, Image, JointState, LaserScan, PointCloud2, PointField
+from sensor_msgs.msg import CompressedImage, Image, Imu, JointState, LaserScan, PointCloud2, PointField
 from std_msgs.msg import String
 from std_srvs.srv import Empty as EmptySrv, Trigger
 from tf2_ros import Buffer, TransformBroadcaster, TransformListener
@@ -156,6 +156,41 @@ def quaternion_to_rpy(qx: float, qy: float, qz: float, qw: float) -> tuple[float
 def quaternion_to_yaw(qx: float, qy: float, qz: float, qw: float) -> float:
     """Extract yaw angle (radians) around Z from quaternion (x, y, z, w)."""
     return math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+
+
+def sport_imu_to_ros_imu(
+    quat_wxyz: tuple[float, float, float, float] | list[float],
+    gyro_xyz: tuple[float, float, float] | list[float],
+    accel_xyz: tuple[float, float, float] | list[float],
+    stamp: BuiltinTime,
+    frame_id: str = "imu_link",
+) -> Imu:
+    """Convert Unitree Go2 SportModeState imu_state (quaternion=[w, x, y, z]) to ROS sensor_msgs/Imu."""
+    msg = Imu()
+    msg.header.stamp = stamp
+    msg.header.frame_id = frame_id
+    qw, qx, qy, qz = float(quat_wxyz[0]), float(quat_wxyz[1]), float(quat_wxyz[2]), float(quat_wxyz[3])
+    norm = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+    if norm > 1e-6:
+        qw, qx, qy, qz = qw / norm, qx / norm, qy / norm, qz / norm
+    else:
+        qw, qx, qy, qz = 1.0, 0.0, 0.0, 0.0
+    msg.orientation.x = qx
+    msg.orientation.y = qy
+    msg.orientation.z = qz
+    msg.orientation.w = qw
+    msg.orientation_covariance = [0.0025, 0.0, 0.0, 0.0, 0.0025, 0.0, 0.0, 0.0, 0.0050]
+
+    msg.angular_velocity.x = float(gyro_xyz[0])
+    msg.angular_velocity.y = float(gyro_xyz[1])
+    msg.angular_velocity.z = float(gyro_xyz[2])
+    msg.angular_velocity_covariance = [0.0016, 0.0, 0.0, 0.0, 0.0016, 0.0, 0.0, 0.0, 0.0016]
+
+    msg.linear_acceleration.x = float(accel_xyz[0])
+    msg.linear_acceleration.y = float(accel_xyz[1])
+    msg.linear_acceleration.z = float(accel_xyz[2])
+    msg.linear_acceleration_covariance = [0.04, 0.0, 0.0, 0.0, 0.04, 0.0, 0.0, 0.0, 0.04]
+    return msg
 
 
 def camera_optical_to_map_point(
@@ -502,6 +537,7 @@ class Go2RVizBridgeNode(Node):
         start_station: Optional[int] = None,
         map_yaml: Optional[Path] = None,
         spin_localize: bool = False,
+        use_ekf: bool = False,
     ):
         super().__init__("go2_rviz_bridge")
         self.iface = iface
@@ -517,6 +553,7 @@ class Go2RVizBridgeNode(Node):
         self.start_station = start_station
         self.map_yaml = map_yaml
         self.spin_localize = bool(spin_localize)
+        self.use_ekf = bool(use_ekf)
         self.heading_hold_kp = float(heading_hold_kp)
         self._heading_hold = HeadingHoldController(
             kp_yaw=self.heading_hold_kp,
@@ -548,6 +585,8 @@ class Go2RVizBridgeNode(Node):
         self.pub_map_walls = self.create_publisher(PointCloud2, "/go2/map_walls", map_qos)
         self.pub_map_free = self.create_publisher(PointCloud2, "/go2/map_free", map_qos)
         self.pub_odom = self.create_publisher(Odometry, "/go2/odom", 10)
+        self.pub_imu = self.create_publisher(Imu, "/go2/imu", 10)
+        self.pub_cmd_applied = self.create_publisher(TwistStamped, "/go2/cmd_vel_applied", 10)
         self.pub_joints = self.create_publisher(JointState, "/joint_states", 10)
         self.pub_markers = self.create_publisher(MarkerArray, "/go2/aruco_markers", 10)
         self.pub_aruco_detections = self.create_publisher(String, "/go2/aruco_detections", 10)
@@ -569,6 +608,7 @@ class Go2RVizBridgeNode(Node):
         self._latest_odom: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.32, 0.0, 0.0, 0.0)
         self._latest_twist: tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._has_sport_twist = False
+        self._has_sport_imu = False
         self._prev_odom_sample: Optional[tuple[float, float, float, float]] = None
         self._last_cmd_log_mono = 0.0
         self._latest_joints: list[float] = list(GO2_DEFAULT_JOINTS)
@@ -585,6 +625,7 @@ class Go2RVizBridgeNode(Node):
         self._last_odom_tf_stamp: Optional[BuiltinTime] = None
         self._last_odom_tf_mono = 0.0
         self._last_scan_yaw: Optional[float] = None
+        self._last_scan_xy: Optional[tuple[float, float]] = None
         self._has_utlidar_odom = False
         self._recent_wall_clouds: deque[np.ndarray] = deque(maxlen=4)
         self._latest_wall_base: Optional[np.ndarray] = None
@@ -597,6 +638,9 @@ class Go2RVizBridgeNode(Node):
         self._reloc_worker_running = False
         self._loc_samples: Dict[int, list[tuple[float, float, float]]] = {}
         self._global_localizer: Optional[OccupancyGridGlobalLocalizer] = None
+        self._vlm_overlay_scene: Optional[dict] = None
+        self._vlm_overlay_status: str = ""
+        self._vlm_overlay_mono: float = 0.0
 
         self._load_existing_stations()
         if self.map_yaml is not None and self.map_yaml.exists():
@@ -630,6 +674,20 @@ class Go2RVizBridgeNode(Node):
             PoseStamped,
             "/goal_pose",
             self._on_goal_pose_relay,
+            10,
+            callback_group=self._state_cb_group,
+        )
+        self.create_subscription(
+            String,
+            "/go2/vlm/scene",
+            self._on_vlm_scene_overlay,
+            10,
+            callback_group=self._state_cb_group,
+        )
+        self.create_subscription(
+            String,
+            "/go2/vlm/status",
+            self._on_vlm_status_overlay,
             10,
             callback_group=self._state_cb_group,
         )
@@ -723,6 +781,13 @@ class Go2RVizBridgeNode(Node):
             callback_group=self._state_cb_group,
         )
         self.create_subscription(
+            Imu,
+            "/utlidar/imu",
+            self._on_utlidar_imu,
+            sensor_qos,
+            callback_group=self._state_cb_group,
+        )
+        self.create_subscription(
             OccupancyGrid,
             "/map",
             self._on_slam_map,
@@ -757,8 +822,32 @@ class Go2RVizBridgeNode(Node):
         self.pub_map_walls.publish(walls_cloud)
         self.pub_map_free.publish(free_cloud)
 
+    def _on_vlm_scene_overlay(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+            with self._lock:
+                self._vlm_overlay_scene = data
+                self._vlm_overlay_mono = time.monotonic()
+        except Exception:
+            pass
+
+    def _on_vlm_status_overlay(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+            with self._lock:
+                self._vlm_overlay_status = f"[{data.get('state', '')}] {data.get('message', '')}"
+                self._vlm_overlay_mono = time.monotonic()
+        except Exception:
+            pass
+
     def _get_sync_tf_stamp(self) -> BuiltinTime:
         """Return latest odom->base_link TF stamp (if fresh) so /scan and /initialpose never outrun TF."""
+        if self.use_ekf:
+            try:
+                tf = self.tf_buffer.lookup_transform("odom", "base_link", RclTime())
+                return tf.header.stamp
+            except Exception:
+                return self.get_clock().now().to_msg()
         with self._lock:
             tf_stamp = self._last_odom_tf_stamp
             tf_mono = self._last_odom_tf_mono
@@ -788,13 +877,15 @@ class Go2RVizBridgeNode(Node):
         scan_stamp = self._get_sync_tf_stamp()
 
         # Filter floor & ceiling relative to Go2's odom Z so vertical odometry drift never empties /scan.
-        # Flush multi-frame accumulation during rotation so 180-deg corridor turns stay sharp.
-        cur_yaw = float(robot_odom[5])
-        if self._last_scan_yaw is not None:
+        # Flush multi-frame accumulation on ANY rotation (>0.8 deg) or translation (>5 cm) so turns & starts never smear walls!
+        cur_x, cur_y, cur_yaw = float(robot_odom[0]), float(robot_odom[1]), float(robot_odom[5])
+        if self._last_scan_yaw is not None and self._last_scan_xy is not None:
             dyaw = abs(math.atan2(math.sin(cur_yaw - self._last_scan_yaw), math.cos(cur_yaw - self._last_scan_yaw)))
-            if dyaw > 0.04:
+            ddist = math.hypot(cur_x - self._last_scan_xy[0], cur_y - self._last_scan_xy[1])
+            if dyaw > 0.014 or ddist > 0.05:
                 self._recent_wall_clouds.clear()
         self._last_scan_yaw = cur_yaw
+        self._last_scan_xy = (cur_x, cur_y)
 
         wall_odom = extract_wall_points_odom(pts_odom, float(robot_odom[2]))
         if wall_odom.shape[0] > 0:
@@ -861,14 +952,39 @@ class Go2RVizBridgeNode(Node):
                 else:
                     self._prev_odom_sample = (now_m, float(p.x), float(p.y), yaw)
 
+    def _on_utlidar_imu(self, msg: Imu) -> None:
+        with self._lock:
+            if self._has_sport_imu:
+                return
+        out = Imu()
+        out.header.stamp = self.get_clock().now().to_msg()
+        out.header.frame_id = "imu_link"
+        out.orientation = msg.orientation
+        out.orientation_covariance = [0.004, 0.0, 0.0, 0.0, 0.004, 0.0, 0.0, 0.0, 0.008]
+        out.angular_velocity = msg.angular_velocity
+        out.angular_velocity_covariance = [0.0025, 0.0, 0.0, 0.0, 0.0025, 0.0, 0.0, 0.0, 0.0025]
+        out.linear_acceleration = msg.linear_acceleration
+        out.linear_acceleration_covariance = [0.06, 0.0, 0.0, 0.0, 0.06, 0.0, 0.0, 0.0, 0.06]
+        self.pub_imu.publish(out)
+
     def _on_sport_state(self, msg) -> None:
         pos = msg.position
-        rpy = msg.imu_state.rpy
+        imu = msg.imu_state
+        rpy = imu.rpy
         vel = msg.velocity
         yaw_speed = float(msg.yaw_speed)
         # Unitree Go2 SportModeState.velocity is already in robot body frame (+X fwd, +Y left)
         vx_b, vy_b = float(vel[0]), float(vel[1])
+        imu_msg = sport_imu_to_ros_imu(
+            imu.quaternion,
+            imu.gyroscope,
+            imu.accelerometer,
+            self.get_clock().now().to_msg(),
+            frame_id="imu_link",
+        )
+        self.pub_imu.publish(imu_msg)
         with self._lock:
+            self._has_sport_imu = True
             self._latest_twist = (vx_b, vy_b, yaw_speed)
             self._has_sport_twist = True
             if self._has_utlidar_odom:
@@ -910,7 +1026,7 @@ class Go2RVizBridgeNode(Node):
                 [sys.executable, str(worker_script), "--iface", self.iface],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=None,
                 text=True,
                 bufsize=1,
                 env=env,
@@ -920,6 +1036,14 @@ class Go2RVizBridgeNode(Node):
             self.get_logger().warning(f"Could not start Go2 motion worker: {exc}")
 
     def _send_motion_cmd(self, vx: float, vy: float, vyaw: float) -> bool:
+        cmd_msg = TwistStamped()
+        cmd_msg.header.stamp = self.get_clock().now().to_msg()
+        cmd_msg.header.frame_id = "base_link"
+        cmd_msg.twist.linear.x = float(vx)
+        cmd_msg.twist.linear.y = float(vy)
+        cmd_msg.twist.angular.z = float(vyaw)
+        self.pub_cmd_applied.publish(cmd_msg)
+
         proc = self._motion_proc
         if proc is None or proc.stdin is None or proc.poll() is not None:
             return False
@@ -1560,6 +1684,27 @@ class Go2RVizBridgeNode(Node):
             if vis.shape[1] > 640:
                 scale = 640.0 / float(vis.shape[1])
                 vis = cv2.resize(vis, (640, max(1, int(vis.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+            with self._lock:
+                vlm_sc = self._vlm_overlay_scene
+                vlm_st = self._vlm_overlay_status
+                vlm_age = time.monotonic() - self._vlm_overlay_mono if self._vlm_overlay_mono > 0 else 999.0
+            if vlm_age <= 90.0 and (vlm_sc is not None or vlm_st):
+                vh, vw = vis.shape[:2]
+                bar = vis.copy()
+                cv2.rectangle(bar, (0, vh - 46), (vw, vh), (18, 24, 36), -1)
+                cv2.addWeighted(bar, 0.76, vis, 0.24, 0, vis)
+                if vlm_sc is not None:
+                    top_txt = (
+                        f"VERI-SOMA [{vlm_sc.get('model', 'vlm')} {vlm_sc.get('latency_ms', 0):.0f}ms] "
+                        f"{vlm_sc.get('cognitive_action', '')} | Risk:{float(vlm_sc.get('risk_prob', 0))*100:.0f}% "
+                        f"D:{float(vlm_sc.get('disagreement', 0)):.2f}"
+                    )
+                    bot_txt = str(vlm_sc.get("scene_summary") or vlm_st)[:88]
+                else:
+                    top_txt = "VERI-SOMA Active"
+                    bot_txt = vlm_st[:88]
+                cv2.putText(vis, top_txt, (8, vh - 27), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (80, 230, 140), 1, cv2.LINE_AA)
+                cv2.putText(vis, bot_txt, (8, vh - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (240, 245, 255), 1, cv2.LINE_AA)
             if need_aruco:
                 self.pub_cam_aruco.publish(numpy_bgr_to_ros_image(vis, now, "front_camera"))
             if need_aruco_comp:
@@ -1576,22 +1721,23 @@ class Go2RVizBridgeNode(Node):
 
         qx, qy, qz, qw = rpy_to_quaternion(roll, pitch, yaw)
 
-        t = TransformStamped()
-        t.header.stamp = now
-        t.header.frame_id = "odom"
-        t.child_frame_id = "base_link"
-        t.transform.translation.x = x
-        t.transform.translation.y = y
-        t.transform.translation.z = z
-        t.transform.rotation.x = qx
-        t.transform.rotation.y = qy
-        t.transform.rotation.z = qz
-        t.transform.rotation.w = qw
-        self.tf_broadcaster.sendTransform(t)
         now_m = time.monotonic()
-        with self._lock:
-            self._last_odom_tf_stamp = now
-            self._last_odom_tf_mono = now_m
+        if not self.use_ekf:
+            t = TransformStamped()
+            t.header.stamp = now
+            t.header.frame_id = "odom"
+            t.child_frame_id = "base_link"
+            t.transform.translation.x = x
+            t.transform.translation.y = y
+            t.transform.translation.z = z
+            t.transform.rotation.x = qx
+            t.transform.rotation.y = qy
+            t.transform.rotation.z = qz
+            t.transform.rotation.w = qw
+            self.tf_broadcaster.sendTransform(t)
+            with self._lock:
+                self._last_odom_tf_stamp = now
+                self._last_odom_tf_mono = now_m
 
         odom = Odometry()
         odom.header.stamp = now
@@ -1604,9 +1750,25 @@ class Go2RVizBridgeNode(Node):
         odom.pose.pose.orientation.y = qy
         odom.pose.pose.orientation.z = qz
         odom.pose.pose.orientation.w = qw
+        odom.pose.covariance = [
+            0.04, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.04, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.09, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.02, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.02, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.04,
+        ]
         odom.twist.twist.linear.x = float(vx_b)
         odom.twist.twist.linear.y = float(vy_b)
         odom.twist.twist.angular.z = float(vyaw_b)
+        odom.twist.covariance = [
+            0.04, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.04, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.09, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.02, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.02, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.04,
+        ]
         self.pub_odom.publish(odom)
 
         js = JointState()
@@ -1616,6 +1778,9 @@ class Go2RVizBridgeNode(Node):
         self.pub_joints.publish(js)
 
         if self.mock:
+            self.pub_imu.publish(
+                sport_imu_to_ros_imu((qw, qx, qy, qz), (0.0, 0.0, float(vyaw_b)), (0.0, 0.0, 9.81), now, "imu_link")
+            )
             angles = np.linspace(-math.pi, math.pi, 180, dtype=np.float32)
             pts = np.column_stack((1.8 * np.cos(angles), 1.8 * np.sin(angles), np.full_like(angles, 0.25)))
             self.pub_lidar.publish(numpy_xyz_to_ros_pointcloud2(pts, now, "utlidar_lidar"))
@@ -1683,7 +1848,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start-station", type=int, default=None, help="Immediately localize AMCL at this station ID from stations.yaml")
     parser.add_argument("--map-yaml", default=None, help="Saved map .yaml path for 2D LiDAR global scan matching (e.g. maps/room.yaml)")
     parser.add_argument("--spin-localize", action="store_true", help="Allow gentle 360-deg look-around spin if passive self-localization is ambiguous")
-    parser.add_argument("--mock", action="store_true", help="Publish synthetic URDF + camera + LiDAR for offline testing")
+    parser.add_argument("--use-ekf", action="store_true", help="Defer odom->base_link TF broadcast to robot_localization ekf_node")
+    parser.add_argument("--mock", action="store_true", help="Publish synthetic URDF + camera + LiDAR + IMU for offline testing")
     return parser.parse_args()
 
 
@@ -1713,19 +1879,26 @@ def main() -> int:
         start_station=args.start_station,
         map_yaml=map_yaml_path,
         spin_localize=args.spin_localize,
+        use_ekf=args.use_ekf,
     )
     executor = MultiThreadedExecutor(num_threads=5)
     executor.add_node(node)
     try:
         executor.spin()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Exception):
         pass
     finally:
         node._stop_event.set()
-        executor.shutdown()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        try:
+            executor.shutdown()
+            node.destroy_node()
+        except Exception:
+            pass
+        try:
+            if rclpy.ok():
+                rclpy.shutdown()
+        except Exception:
+            pass
     return 0
 
 

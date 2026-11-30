@@ -1,0 +1,218 @@
+[
+  {
+    "image": "person_chair",
+    "old": {
+      "counts": [
+        {},
+        {}
+      ],
+      "door_states": [
+        [],
+        []
+      ],
+      "raw_same": true
+    },
+    "new": {
+      "counts": [
+        {
+          "person": 1,
+          "chair": 1,
+          "table": 1
+        },
+        {
+          "person": 1,
+          "chair": 1,
+          "table": 1
+        }
+      ],
+      "door_states": [
+        [],
+        []
+      ],
+      "raw_same": true
+    }
+  },
+  {
+    "image": "chairs_wall",
+    "old": {
+      "counts": [
+        {},
+        {}
+      ],
+      "door_states": [
+        [],
+        []
+      ],
+      "raw_same": true
+    },
+    "new": {
+      "counts": [
+        {
+          "chair": 3,
+          "table": 1
+        },
+        {
+          "chair": 3,
+          "table": 1
+        }
+      ],
+      "door_states": [
+        [],
+        []
+      ],
+      "raw_same": true
+    }
+  },
+  {
+    "image": "previous_view",
+    "old": {
+      "counts": [
+        {
+          "door": 1
+        },
+        {
+          "door": 1
+        }
+      ],
+      "door_states": [
+        [
+          "closed"
+        ],
+        [
+          "closed"
+        ]
+      ],
+      "raw_same": true
+    },
+    "new": {
+      "counts": [
+        {
+          "door": 1
+        },
+        {
+          "door": 1
+        }
+      ],
+      "door_states": [
+        [
+          "closed"
+        ],
+        [
+          "closed"
+        ]
+      ],
+      "raw_same": true
+    }
+  },
+  {
+    "image": "current_view",
+    "old": {
+      "counts": [
+        {
+          "door": 1
+        },
+        {
+          "door": 1
+        }
+      ],
+      "door_states": [
+        [
+          "open"
+        ],
+        [
+          "open"
+        ]
+      ],
+      "raw_same": true
+    },
+    "new": {
+      "counts": [
+        {
+          "person": 1,
+          "chair": 1,
+          "table": 1,
+          "door": 1
+        },
+        {
+          "person": 1,
+          "chair": 1,
+          "table": 1,
+          "door": 1
+        }
+      ],
+      "door_states": [
+        [
+          "open"
+        ],
+        [
+          "open"
+        ]
+      ],
+      "raw_same": true
+    }
+  },
+  {
+    "image": "00002235",
+    "old": {
+      "counts": [
+        {},
+        {}
+      ],
+      "door_states": [
+        [],
+        []
+      ],
+      "raw_same": true
+    },
+    "new": {
+      "counts": [
+        {
+          "chair": 2
+        },
+        {
+          "chair": 2
+        }
+      ],
+      "door_states": [
+        [],
+        []
+      ],
+      "raw_same": true
+    }
+  },
+  {
+    "image": "00002190",
+    "old": {
+      "counts": [
+        {},
+        {}
+      ],
+      "door_states": [
+        [],
+        []
+      ],
+      "raw_same": true
+    },
+    "new": {
+      "counts": [
+        {
+          "table": 1,
+          "door": 1
+        },
+        {
+          "table": 1,
+          "door": 1
+        }
+      ],
+      "door_states": [
+        [
+          "closed"
+        ],
+        [
+          "closed"
+        ]
+      ],
+      "raw_same": true
+    }
+  }
+]

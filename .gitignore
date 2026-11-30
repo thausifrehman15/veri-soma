@@ -6,16 +6,29 @@ __pycache__/
 venv/
 .venv/
 
-# Local captures, maps, datasets, checkpoints & logs
+# Local captures, maps, datasets, checkpoints, weights & runtime caches
 maps/
 logs/
 datasets/
+data_collection/dataset/
 checkpoints/
 .venv_gpu/
 *.gguf
+*.safetensors
+*.pt
+*.onnx
+*.partial
+*.lock
+*.zip
 *.log
 *.bak
 .env
+runtime/*
+!runtime/README.md
+!runtime/go2_vlm_server.json
+models/*
+!models/README.md
+!models/assets.json
 
 # Editor / OS
 .vscode/

@@ -1,0 +1,2475 @@
+{
+  "phase": "complete",
+  "model": "Qwen3-VL-2B Q8_0",
+  "vision": "FP16",
+  "profile": "array_four",
+  "scope": "Saved JPEG to validated complete item callback, not browser paint or camera exposure latency.",
+  "settings": {
+    "image_max_tokens": 512,
+    "max_output_tokens": 160,
+    "max_objects": 4,
+    "repeats": 2
+  },
+  "inputs": [
+    {
+      "image": "00000478",
+      "path": "results/model_comparison/inputs/00000478.jpg",
+      "sha256": "a2268c8d8ba72d0433b506e3c13e501133b0bf3893f1bce5bc1e56fe9aa5e928"
+    },
+    {
+      "image": "chairs_wall",
+      "path": "runtime/reference_inputs/20261123/chairs_wall.jpg",
+      "sha256": "841536711c74269c5cd494bc39866c199bd344f3bddae1827f732967202c7e82"
+    },
+    {
+      "image": "person_chair",
+      "path": "runtime/reference_inputs/20261123/person_chair.jpg",
+      "sha256": "cacc9f715b697ed2966b935611c6ecc4076771491e5090d65271fc4c9774a205"
+    }
+  ],
+  "records": [
+    {
+      "image": "00000478",
+      "repeat": 0,
+      "streaming": false,
+      "updates": [
+        {
+          "seconds": 1.399619712000458,
+          "status": "ok",
+          "boxes": 1,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "a2268c8d8ba72d0433b506e3c13e501133b0bf3893f1bce5bc1e56fe9aa5e928",
+        "raw_reply": "[[\"door\",300,0,620,640]]",
+        "finish_reason": "stop",
+        "inference_s": 1.3888933119997091,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 812.231,
+          "prompt_per_token_ms": 1.2050905044510385,
+          "prompt_per_second": 829.8131935373065,
+          "predicted_n": 19,
+          "predicted_ms": 462.564,
+          "predicted_per_token_ms": 25.698,
+          "predicted_per_second": 38.91353412716943
+        },
+        "usage": {
+          "completion_tokens": 19,
+          "prompt_tokens": 674,
+          "total_tokens": 693,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 812.231,
+          "token_generation_ms": 462.564,
+          "vision_encode_interval_ms": 436.083,
+          "image_embedding_prefill_ms": 38.0,
+          "text_prefill_and_overhead_residual_ms": 338.148,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 63.843,
+          "tj-thermal": 69.312,
+          "soc2-thermal": 62.375,
+          "soc0-thermal": 64.093,
+          "cv0-thermal": 64.218,
+          "cpu-thermal": 69.125,
+          "cv1-thermal": 64.75,
+          "gpu-thermal": 69.0,
+          "cv2-thermal": 61.031
+        },
+        "status": "ok",
+        "detections": [
+          {
+            "label": "door",
+            "instance_key": "door#1",
+            "observation_id": "1:door#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              300,
+              0,
+              620,
+              640
+            ],
+            "bbox_normalized": [
+              0.3,
+              0.0,
+              0.62,
+              0.64
+            ],
+            "bbox_xyxy": [
+              576.0,
+              0.0,
+              1190.4,
+              691.2
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#f59e0b",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.45999999999999996,
+                0.32
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "is_final": true,
+        "streaming": false,
+        "first_box_s": null
+      }
+    },
+    {
+      "image": "00000478",
+      "repeat": 0,
+      "streaming": true,
+      "updates": [
+        {
+          "seconds": 0.0034936319998450927,
+          "status": "processing",
+          "boxes": 0,
+          "is_final": false
+        },
+        {
+          "seconds": 1.3600800639997033,
+          "status": "streaming",
+          "boxes": 1,
+          "is_final": false
+        },
+        {
+          "seconds": 1.3920382400001472,
+          "status": "ok",
+          "boxes": 1,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "a2268c8d8ba72d0433b506e3c13e501133b0bf3893f1bce5bc1e56fe9aa5e928",
+        "status": "ok",
+        "is_final": true,
+        "detections": [
+          {
+            "label": "door",
+            "instance_key": "door#1",
+            "observation_id": "1:door#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              300,
+              0,
+              620,
+              640
+            ],
+            "bbox_normalized": [
+              0.3,
+              0.0,
+              0.62,
+              0.64
+            ],
+            "bbox_xyxy": [
+              576.0,
+              0.0,
+              1190.4,
+              691.2
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#f59e0b",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.45999999999999996,
+                0.32
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "raw_reply": "[[\"door\",300,0,620,640]]",
+        "finish_reason": "stop",
+        "inference_s": 1.3813656320007794,
+        "first_box_s": 1.3553993600007743,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 801.29,
+          "prompt_per_token_ms": 1.1888575667655785,
+          "prompt_per_second": 841.1436558549339,
+          "predicted_n": 19,
+          "predicted_ms": 462.115,
+          "predicted_per_token_ms": 25.673055555555557,
+          "predicted_per_second": 38.95134328035229
+        },
+        "usage": {
+          "completion_tokens": 19,
+          "prompt_tokens": 674,
+          "total_tokens": 693,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "streaming": true,
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 801.29,
+          "token_generation_ms": 462.115,
+          "vision_encode_interval_ms": 435.823,
+          "image_embedding_prefill_ms": 31.0,
+          "text_prefill_and_overhead_residual_ms": 334.467,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 64.531,
+          "tj-thermal": 70.031,
+          "soc2-thermal": 63.25,
+          "soc0-thermal": 64.875,
+          "cv0-thermal": 65.031,
+          "cpu-thermal": 70.031,
+          "cv1-thermal": 65.468,
+          "gpu-thermal": 69.687,
+          "cv2-thermal": 61.75
+        }
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "repeat": 0,
+      "streaming": true,
+      "updates": [
+        {
+          "seconds": 0.009189536000121734,
+          "status": "processing",
+          "boxes": 0,
+          "is_final": false
+        },
+        {
+          "seconds": 1.3721640959993238,
+          "status": "streaming",
+          "boxes": 1,
+          "is_final": false
+        },
+        {
+          "seconds": 1.8570008319993576,
+          "status": "streaming",
+          "boxes": 2,
+          "is_final": false
+        },
+        {
+          "seconds": 2.2876841919996878,
+          "status": "streaming",
+          "boxes": 3,
+          "is_final": false
+        },
+        {
+          "seconds": 2.827684543999567,
+          "status": "streaming",
+          "boxes": 4,
+          "is_final": false
+        },
+        {
+          "seconds": 2.8588495039994086,
+          "status": "ok",
+          "boxes": 4,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "841536711c74269c5cd494bc39866c199bd344f3bddae1827f732967202c7e82",
+        "status": "ok",
+        "is_final": true,
+        "detections": [
+          {
+            "label": "chair",
+            "instance_key": "chair#1",
+            "observation_id": "1:chair#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              100,
+              0,
+              350,
+              714
+            ],
+            "bbox_normalized": [
+              0.1,
+              0.0,
+              0.35,
+              0.714
+            ],
+            "bbox_xyxy": [
+              192.0,
+              0.0,
+              672.0,
+              771.12
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.22499999999999998,
+                0.357
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#2",
+            "observation_id": "1:chair#2",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              690,
+              145,
+              888,
+              625
+            ],
+            "bbox_normalized": [
+              0.69,
+              0.145,
+              0.888,
+              0.625
+            ],
+            "bbox_xyxy": [
+              1324.8,
+              156.6,
+              1704.96,
+              675.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-right",
+              "center_uv": [
+                0.7889999999999999,
+                0.385
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#3",
+            "observation_id": "1:chair#3",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              0,
+              145,
+              100,
+              625
+            ],
+            "bbox_normalized": [
+              0.0,
+              0.145,
+              0.1,
+              0.625
+            ],
+            "bbox_xyxy": [
+              0.0,
+              156.6,
+              192.0,
+              675.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.05,
+                0.385
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "table",
+            "instance_key": "table#1",
+            "observation_id": "1:table#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              180,
+              200,
+              460,
+              650
+            ],
+            "bbox_normalized": [
+              0.18,
+              0.2,
+              0.46,
+              0.65
+            ],
+            "bbox_xyxy": [
+              345.6,
+              216.0,
+              883.2,
+              702.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#3b82f6",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.32,
+                0.42500000000000004
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "raw_reply": "[[\"chair\",100,0,350,714],[\"chair\",690,145,888,625],[\"chair\",0,145,100,625],[\"table\",180,200,460,650]]",
+        "finish_reason": "stop",
+        "inference_s": 2.8435104319996753,
+        "first_box_s": 1.3621085120003045,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 798.737,
+          "prompt_per_token_ms": 1.1850697329376854,
+          "prompt_per_second": 843.8322000858857,
+          "predicted_n": 74,
+          "predicted_ms": 1917.687,
+          "predicted_per_token_ms": 26.26968493150685,
+          "predicted_per_second": 38.06669180111248
+        },
+        "usage": {
+          "completion_tokens": 74,
+          "prompt_tokens": 674,
+          "total_tokens": 748,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "streaming": true,
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 798.737,
+          "token_generation_ms": 1917.687,
+          "vision_encode_interval_ms": 438.977,
+          "image_embedding_prefill_ms": 34.0,
+          "text_prefill_and_overhead_residual_ms": 325.76,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 66.093,
+          "tj-thermal": 71.593,
+          "soc2-thermal": 64.656,
+          "soc0-thermal": 66.375,
+          "cv0-thermal": 66.75,
+          "cpu-thermal": 71.687,
+          "cv1-thermal": 66.937,
+          "gpu-thermal": 70.656,
+          "cv2-thermal": 63.218
+        }
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "repeat": 0,
+      "streaming": false,
+      "updates": [
+        {
+          "seconds": 2.8587346240001352,
+          "status": "ok",
+          "boxes": 4,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "841536711c74269c5cd494bc39866c199bd344f3bddae1827f732967202c7e82",
+        "raw_reply": "[[\"chair\",100,0,350,714],[\"chair\",690,145,888,625],[\"chair\",0,145,100,625],[\"table\",180,200,460,650]]",
+        "finish_reason": "stop",
+        "inference_s": 2.8415717759999097,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 804.192,
+          "prompt_per_token_ms": 1.1931632047477745,
+          "prompt_per_second": 838.1083124427997,
+          "predicted_n": 74,
+          "predicted_ms": 1911.969,
+          "predicted_per_token_ms": 26.191356164383564,
+          "predicted_per_second": 38.18053535386818
+        },
+        "usage": {
+          "completion_tokens": 74,
+          "prompt_tokens": 674,
+          "total_tokens": 748,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 804.192,
+          "token_generation_ms": 1911.969,
+          "vision_encode_interval_ms": 438.57,
+          "image_embedding_prefill_ms": 36.0,
+          "text_prefill_and_overhead_residual_ms": 329.622,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 67.531,
+          "tj-thermal": 72.812,
+          "soc2-thermal": 66.125,
+          "soc0-thermal": 67.531,
+          "cv0-thermal": 68.031,
+          "cpu-thermal": 72.812,
+          "cv1-thermal": 68.031,
+          "gpu-thermal": 71.937,
+          "cv2-thermal": 64.312
+        },
+        "status": "ok",
+        "detections": [
+          {
+            "label": "chair",
+            "instance_key": "chair#1",
+            "observation_id": "1:chair#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              100,
+              0,
+              350,
+              714
+            ],
+            "bbox_normalized": [
+              0.1,
+              0.0,
+              0.35,
+              0.714
+            ],
+            "bbox_xyxy": [
+              192.0,
+              0.0,
+              672.0,
+              771.12
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.22499999999999998,
+                0.357
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#2",
+            "observation_id": "1:chair#2",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              690,
+              145,
+              888,
+              625
+            ],
+            "bbox_normalized": [
+              0.69,
+              0.145,
+              0.888,
+              0.625
+            ],
+            "bbox_xyxy": [
+              1324.8,
+              156.6,
+              1704.96,
+              675.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-right",
+              "center_uv": [
+                0.7889999999999999,
+                0.385
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#3",
+            "observation_id": "1:chair#3",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              0,
+              145,
+              100,
+              625
+            ],
+            "bbox_normalized": [
+              0.0,
+              0.145,
+              0.1,
+              0.625
+            ],
+            "bbox_xyxy": [
+              0.0,
+              156.6,
+              192.0,
+              675.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.05,
+                0.385
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "table",
+            "instance_key": "table#1",
+            "observation_id": "1:table#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              180,
+              200,
+              460,
+              650
+            ],
+            "bbox_normalized": [
+              0.18,
+              0.2,
+              0.46,
+              0.65
+            ],
+            "bbox_xyxy": [
+              345.6,
+              216.0,
+              883.2,
+              702.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#3b82f6",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.32,
+                0.42500000000000004
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "is_final": true,
+        "streaming": false,
+        "first_box_s": null
+      }
+    },
+    {
+      "image": "person_chair",
+      "repeat": 0,
+      "streaming": false,
+      "updates": [
+        {
+          "seconds": 2.4274728959999265,
+          "status": "ok",
+          "boxes": 3,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "cacc9f715b697ed2966b935611c6ecc4076771491e5090d65271fc4c9774a205",
+        "raw_reply": "[[\"person\",345,58,538,700],[\"chair\",300,180,480,690],[\"table\",515,100,1000,750]]",
+        "finish_reason": "stop",
+        "inference_s": 2.411518143999274,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 800.347,
+          "prompt_per_token_ms": 1.1874584569732938,
+          "prompt_per_second": 842.1347240634375,
+          "predicted_n": 59,
+          "predicted_ms": 1488.356,
+          "predicted_per_token_ms": 25.661310344827587,
+          "predicted_per_second": 38.96917135416526
+        },
+        "usage": {
+          "completion_tokens": 59,
+          "prompt_tokens": 674,
+          "total_tokens": 733,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 800.347,
+          "token_generation_ms": 1488.356,
+          "vision_encode_interval_ms": 438.281,
+          "image_embedding_prefill_ms": 34.0,
+          "text_prefill_and_overhead_residual_ms": 328.066,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 68.156,
+          "tj-thermal": 74.0,
+          "soc2-thermal": 66.875,
+          "soc0-thermal": 68.281,
+          "cv0-thermal": 68.75,
+          "cpu-thermal": 74.0,
+          "cv1-thermal": 69.0,
+          "gpu-thermal": 73.375,
+          "cv2-thermal": 65.25
+        },
+        "status": "ok",
+        "detections": [
+          {
+            "label": "person",
+            "instance_key": "person#1",
+            "observation_id": "1:person#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              345,
+              58,
+              538,
+              700
+            ],
+            "bbox_normalized": [
+              0.345,
+              0.058,
+              0.538,
+              0.7
+            ],
+            "bbox_xyxy": [
+              662.4,
+              62.64,
+              1032.96,
+              756.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#bff255",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.4415,
+                0.379
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#1",
+            "observation_id": "1:chair#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              300,
+              180,
+              480,
+              690
+            ],
+            "bbox_normalized": [
+              0.3,
+              0.18,
+              0.48,
+              0.69
+            ],
+            "bbox_xyxy": [
+              576.0,
+              194.4,
+              921.6,
+              745.2
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.39,
+                0.43499999999999994
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "table",
+            "instance_key": "table#1",
+            "observation_id": "1:table#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              515,
+              100,
+              1000,
+              750
+            ],
+            "bbox_normalized": [
+              0.515,
+              0.1,
+              1.0,
+              0.75
+            ],
+            "bbox_xyxy": [
+              988.8,
+              108.0,
+              1920.0,
+              810.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#3b82f6",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-right",
+              "center_uv": [
+                0.7575000000000001,
+                0.425
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "is_final": true,
+        "streaming": false,
+        "first_box_s": null
+      }
+    },
+    {
+      "image": "person_chair",
+      "repeat": 0,
+      "streaming": true,
+      "updates": [
+        {
+          "seconds": 0.010296192000168958,
+          "status": "processing",
+          "boxes": 0,
+          "is_final": false
+        },
+        {
+          "seconds": 1.3892967680003494,
+          "status": "streaming",
+          "boxes": 1,
+          "is_final": false
+        },
+        {
+          "seconds": 1.8699500479997369,
+          "status": "streaming",
+          "boxes": 2,
+          "is_final": false
+        },
+        {
+          "seconds": 2.3778648959996644,
+          "status": "streaming",
+          "boxes": 3,
+          "is_final": false
+        },
+        {
+          "seconds": 2.409265088000211,
+          "status": "ok",
+          "boxes": 3,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "cacc9f715b697ed2966b935611c6ecc4076771491e5090d65271fc4c9774a205",
+        "status": "ok",
+        "is_final": true,
+        "detections": [
+          {
+            "label": "person",
+            "instance_key": "person#1",
+            "observation_id": "1:person#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              345,
+              58,
+              538,
+              700
+            ],
+            "bbox_normalized": [
+              0.345,
+              0.058,
+              0.538,
+              0.7
+            ],
+            "bbox_xyxy": [
+              662.4,
+              62.64,
+              1032.96,
+              756.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#bff255",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.4415,
+                0.379
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#1",
+            "observation_id": "1:chair#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              300,
+              180,
+              480,
+              690
+            ],
+            "bbox_normalized": [
+              0.3,
+              0.18,
+              0.48,
+              0.69
+            ],
+            "bbox_xyxy": [
+              576.0,
+              194.4,
+              921.6,
+              745.2
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.39,
+                0.43499999999999994
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "table",
+            "instance_key": "table#1",
+            "observation_id": "1:table#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              515,
+              100,
+              1000,
+              750
+            ],
+            "bbox_normalized": [
+              0.515,
+              0.1,
+              1.0,
+              0.75
+            ],
+            "bbox_xyxy": [
+              988.8,
+              108.0,
+              1920.0,
+              810.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#3b82f6",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-right",
+              "center_uv": [
+                0.7575000000000001,
+                0.425
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "raw_reply": "[[\"person\",345,58,538,700],[\"chair\",300,180,480,690],[\"table\",515,100,1000,750]]",
+        "finish_reason": "stop",
+        "inference_s": 2.3940538879996893,
+        "first_box_s": 1.3785036799999943,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 799.603,
+          "prompt_per_token_ms": 1.186354599406528,
+          "prompt_per_second": 842.9182982054845,
+          "predicted_n": 59,
+          "predicted_ms": 1475.655,
+          "predicted_per_token_ms": 25.442327586206897,
+          "predicted_per_second": 39.304580000067766
+        },
+        "usage": {
+          "completion_tokens": 59,
+          "prompt_tokens": 674,
+          "total_tokens": 733,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "streaming": true,
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 799.603,
+          "token_generation_ms": 1475.655,
+          "vision_encode_interval_ms": 436.408,
+          "image_embedding_prefill_ms": 33.0,
+          "text_prefill_and_overhead_residual_ms": 330.195,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 69.062,
+          "tj-thermal": 75.062,
+          "soc2-thermal": 67.812,
+          "soc0-thermal": 69.093,
+          "cv0-thermal": 69.593,
+          "cpu-thermal": 75.062,
+          "cv1-thermal": 70.031,
+          "gpu-thermal": 74.156,
+          "cv2-thermal": 66.093
+        }
+      }
+    },
+    {
+      "image": "00000478",
+      "repeat": 1,
+      "streaming": true,
+      "updates": [
+        {
+          "seconds": 0.0060010560000591795,
+          "status": "processing",
+          "boxes": 0,
+          "is_final": false
+        },
+        {
+          "seconds": 1.3487299199996414,
+          "status": "streaming",
+          "boxes": 1,
+          "is_final": false
+        },
+        {
+          "seconds": 1.3812321920004251,
+          "status": "ok",
+          "boxes": 1,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "a2268c8d8ba72d0433b506e3c13e501133b0bf3893f1bce5bc1e56fe9aa5e928",
+        "status": "ok",
+        "is_final": true,
+        "detections": [
+          {
+            "label": "door",
+            "instance_key": "door#1",
+            "observation_id": "1:door#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              300,
+              0,
+              620,
+              640
+            ],
+            "bbox_normalized": [
+              0.3,
+              0.0,
+              0.62,
+              0.64
+            ],
+            "bbox_xyxy": [
+              576.0,
+              0.0,
+              1190.4,
+              691.2
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#f59e0b",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.45999999999999996,
+                0.32
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "raw_reply": "[[\"door\",300,0,620,640]]",
+        "finish_reason": "stop",
+        "inference_s": 1.368891776000055,
+        "first_box_s": 1.3426618240000607,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 799.753,
+          "prompt_per_token_ms": 1.1865771513353116,
+          "prompt_per_second": 842.760202212433,
+          "predicted_n": 19,
+          "predicted_ms": 461.358,
+          "predicted_per_token_ms": 25.631,
+          "predicted_per_second": 39.015254964691195
+        },
+        "usage": {
+          "completion_tokens": 19,
+          "prompt_tokens": 674,
+          "total_tokens": 693,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "streaming": true,
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 799.753,
+          "token_generation_ms": 461.358,
+          "vision_encode_interval_ms": 436.885,
+          "image_embedding_prefill_ms": 34.0,
+          "text_prefill_and_overhead_residual_ms": 328.868,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 69.687,
+          "tj-thermal": 75.093,
+          "soc2-thermal": 68.156,
+          "soc0-thermal": 69.562,
+          "cv0-thermal": 70.062,
+          "cpu-thermal": 75.093,
+          "cv1-thermal": 70.156,
+          "gpu-thermal": 74.531,
+          "cv2-thermal": 66.437
+        }
+      }
+    },
+    {
+      "image": "00000478",
+      "repeat": 1,
+      "streaming": false,
+      "updates": [
+        {
+          "seconds": 1.352535039999566,
+          "status": "ok",
+          "boxes": 1,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "a2268c8d8ba72d0433b506e3c13e501133b0bf3893f1bce5bc1e56fe9aa5e928",
+        "raw_reply": "[[\"door\",300,0,620,640]]",
+        "finish_reason": "stop",
+        "inference_s": 1.342455904000417,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 800.41,
+          "prompt_per_token_ms": 1.1875519287833827,
+          "prompt_per_second": 842.0684399245388,
+          "predicted_n": 19,
+          "predicted_ms": 463.049,
+          "predicted_per_token_ms": 25.724944444444443,
+          "predicted_per_second": 38.872775883329844
+        },
+        "usage": {
+          "completion_tokens": 19,
+          "prompt_tokens": 674,
+          "total_tokens": 693,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 800.41,
+          "token_generation_ms": 463.049,
+          "vision_encode_interval_ms": 438.757,
+          "image_embedding_prefill_ms": 34.0,
+          "text_prefill_and_overhead_residual_ms": 327.653,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 69.968,
+          "tj-thermal": 75.531,
+          "soc2-thermal": 68.687,
+          "soc0-thermal": 70.062,
+          "cv0-thermal": 70.25,
+          "cpu-thermal": 75.531,
+          "cv1-thermal": 70.625,
+          "gpu-thermal": 75.093,
+          "cv2-thermal": 66.843
+        },
+        "status": "ok",
+        "detections": [
+          {
+            "label": "door",
+            "instance_key": "door#1",
+            "observation_id": "1:door#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              300,
+              0,
+              620,
+              640
+            ],
+            "bbox_normalized": [
+              0.3,
+              0.0,
+              0.62,
+              0.64
+            ],
+            "bbox_xyxy": [
+              576.0,
+              0.0,
+              1190.4,
+              691.2
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#f59e0b",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.45999999999999996,
+                0.32
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "is_final": true,
+        "streaming": false,
+        "first_box_s": null
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "repeat": 1,
+      "streaming": false,
+      "updates": [
+        {
+          "seconds": 2.835274944000048,
+          "status": "ok",
+          "boxes": 4,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "841536711c74269c5cd494bc39866c199bd344f3bddae1827f732967202c7e82",
+        "raw_reply": "[[\"chair\",100,0,350,714],[\"chair\",690,145,888,625],[\"chair\",0,145,100,625],[\"table\",180,200,460,650]]",
+        "finish_reason": "stop",
+        "inference_s": 2.82499936000022,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 800.312,
+          "prompt_per_token_ms": 1.187406528189911,
+          "prompt_per_second": 842.1715530942932,
+          "predicted_n": 74,
+          "predicted_ms": 1909.163,
+          "predicted_per_token_ms": 26.15291780821918,
+          "predicted_per_second": 38.236651349308566
+        },
+        "usage": {
+          "completion_tokens": 74,
+          "prompt_tokens": 674,
+          "total_tokens": 748,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 800.312,
+          "token_generation_ms": 1909.163,
+          "vision_encode_interval_ms": 440.288,
+          "image_embedding_prefill_ms": 33.0,
+          "text_prefill_and_overhead_residual_ms": 327.024,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 71.125,
+          "tj-thermal": 77.968,
+          "soc2-thermal": 69.968,
+          "soc0-thermal": 70.781,
+          "cv0-thermal": 72.187,
+          "cpu-thermal": 77.968,
+          "cv1-thermal": 72.125,
+          "gpu-thermal": 75.625,
+          "cv2-thermal": 68.0
+        },
+        "status": "ok",
+        "detections": [
+          {
+            "label": "chair",
+            "instance_key": "chair#1",
+            "observation_id": "1:chair#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              100,
+              0,
+              350,
+              714
+            ],
+            "bbox_normalized": [
+              0.1,
+              0.0,
+              0.35,
+              0.714
+            ],
+            "bbox_xyxy": [
+              192.0,
+              0.0,
+              672.0,
+              771.12
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.22499999999999998,
+                0.357
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#2",
+            "observation_id": "1:chair#2",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              690,
+              145,
+              888,
+              625
+            ],
+            "bbox_normalized": [
+              0.69,
+              0.145,
+              0.888,
+              0.625
+            ],
+            "bbox_xyxy": [
+              1324.8,
+              156.6,
+              1704.96,
+              675.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-right",
+              "center_uv": [
+                0.7889999999999999,
+                0.385
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#3",
+            "observation_id": "1:chair#3",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              0,
+              145,
+              100,
+              625
+            ],
+            "bbox_normalized": [
+              0.0,
+              0.145,
+              0.1,
+              0.625
+            ],
+            "bbox_xyxy": [
+              0.0,
+              156.6,
+              192.0,
+              675.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.05,
+                0.385
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "table",
+            "instance_key": "table#1",
+            "observation_id": "1:table#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              180,
+              200,
+              460,
+              650
+            ],
+            "bbox_normalized": [
+              0.18,
+              0.2,
+              0.46,
+              0.65
+            ],
+            "bbox_xyxy": [
+              345.6,
+              216.0,
+              883.2,
+              702.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#3b82f6",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.32,
+                0.42500000000000004
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "is_final": true,
+        "streaming": false,
+        "first_box_s": null
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "repeat": 1,
+      "streaming": true,
+      "updates": [
+        {
+          "seconds": 0.005301568000504631,
+          "status": "processing",
+          "boxes": 0,
+          "is_final": false
+        },
+        {
+          "seconds": 1.3213877440002761,
+          "status": "streaming",
+          "boxes": 1,
+          "is_final": false
+        },
+        {
+          "seconds": 1.8203673280004296,
+          "status": "streaming",
+          "boxes": 2,
+          "is_final": false
+        },
+        {
+          "seconds": 2.2697164159999375,
+          "status": "streaming",
+          "boxes": 3,
+          "is_final": false
+        },
+        {
+          "seconds": 2.7866105920002155,
+          "status": "streaming",
+          "boxes": 4,
+          "is_final": false
+        },
+        {
+          "seconds": 2.8170864319999964,
+          "status": "ok",
+          "boxes": 4,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "841536711c74269c5cd494bc39866c199bd344f3bddae1827f732967202c7e82",
+        "status": "ok",
+        "is_final": true,
+        "detections": [
+          {
+            "label": "chair",
+            "instance_key": "chair#1",
+            "observation_id": "1:chair#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              100,
+              0,
+              350,
+              714
+            ],
+            "bbox_normalized": [
+              0.1,
+              0.0,
+              0.35,
+              0.714
+            ],
+            "bbox_xyxy": [
+              192.0,
+              0.0,
+              672.0,
+              771.12
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.22499999999999998,
+                0.357
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#2",
+            "observation_id": "1:chair#2",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              690,
+              145,
+              888,
+              625
+            ],
+            "bbox_normalized": [
+              0.69,
+              0.145,
+              0.888,
+              0.625
+            ],
+            "bbox_xyxy": [
+              1324.8,
+              156.6,
+              1704.96,
+              675.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-right",
+              "center_uv": [
+                0.7889999999999999,
+                0.385
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#3",
+            "observation_id": "1:chair#3",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              0,
+              145,
+              100,
+              625
+            ],
+            "bbox_normalized": [
+              0.0,
+              0.145,
+              0.1,
+              0.625
+            ],
+            "bbox_xyxy": [
+              0.0,
+              156.6,
+              192.0,
+              675.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.05,
+                0.385
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "table",
+            "instance_key": "table#1",
+            "observation_id": "1:table#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              180,
+              200,
+              460,
+              650
+            ],
+            "bbox_normalized": [
+              0.18,
+              0.2,
+              0.46,
+              0.65
+            ],
+            "bbox_xyxy": [
+              345.6,
+              216.0,
+              883.2,
+              702.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#3b82f6",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-left",
+              "center_uv": [
+                0.32,
+                0.42500000000000004
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "raw_reply": "[[\"chair\",100,0,350,714],[\"chair\",690,145,888,625],[\"chair\",0,145,100,625],[\"table\",180,200,460,650]]",
+        "finish_reason": "stop",
+        "inference_s": 2.8068924799999877,
+        "first_box_s": 1.3155987519994596,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 799.471,
+          "prompt_per_token_ms": 1.1861587537091989,
+          "prompt_per_second": 843.0574717531969,
+          "predicted_n": 74,
+          "predicted_ms": 1941.332,
+          "predicted_per_token_ms": 26.593589041095893,
+          "predicted_per_second": 37.60304780429107
+        },
+        "usage": {
+          "completion_tokens": 74,
+          "prompt_tokens": 674,
+          "total_tokens": 748,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "streaming": true,
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 799.471,
+          "token_generation_ms": 1941.332,
+          "vision_encode_interval_ms": 447.271,
+          "image_embedding_prefill_ms": 21.0,
+          "text_prefill_and_overhead_residual_ms": 331.2,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 72.312,
+          "tj-thermal": 79.531,
+          "soc2-thermal": 71.062,
+          "soc0-thermal": 71.843,
+          "cv0-thermal": 73.656,
+          "cpu-thermal": 79.531,
+          "cv1-thermal": 73.125,
+          "gpu-thermal": 77.218,
+          "cv2-thermal": 69.125
+        }
+      }
+    },
+    {
+      "image": "person_chair",
+      "repeat": 1,
+      "streaming": true,
+      "updates": [
+        {
+          "seconds": 0.0070628799994665314,
+          "status": "processing",
+          "boxes": 0,
+          "is_final": false
+        },
+        {
+          "seconds": 1.3648976639997272,
+          "status": "streaming",
+          "boxes": 1,
+          "is_final": false
+        },
+        {
+          "seconds": 1.859478111999124,
+          "status": "streaming",
+          "boxes": 2,
+          "is_final": false
+        },
+        {
+          "seconds": 2.381697407999127,
+          "status": "streaming",
+          "boxes": 3,
+          "is_final": false
+        },
+        {
+          "seconds": 2.4113877759991738,
+          "status": "ok",
+          "boxes": 3,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "cacc9f715b697ed2966b935611c6ecc4076771491e5090d65271fc4c9774a205",
+        "status": "ok",
+        "is_final": true,
+        "detections": [
+          {
+            "label": "person",
+            "instance_key": "person#1",
+            "observation_id": "1:person#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              345,
+              58,
+              538,
+              700
+            ],
+            "bbox_normalized": [
+              0.345,
+              0.058,
+              0.538,
+              0.7
+            ],
+            "bbox_xyxy": [
+              662.4,
+              62.64,
+              1032.96,
+              756.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#bff255",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.4415,
+                0.379
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#1",
+            "observation_id": "1:chair#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              300,
+              180,
+              480,
+              690
+            ],
+            "bbox_normalized": [
+              0.3,
+              0.18,
+              0.48,
+              0.69
+            ],
+            "bbox_xyxy": [
+              576.0,
+              194.4,
+              921.6,
+              745.2
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.39,
+                0.43499999999999994
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "table",
+            "instance_key": "table#1",
+            "observation_id": "1:table#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              515,
+              100,
+              1000,
+              750
+            ],
+            "bbox_normalized": [
+              0.515,
+              0.1,
+              1.0,
+              0.75
+            ],
+            "bbox_xyxy": [
+              988.8,
+              108.0,
+              1920.0,
+              810.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#3b82f6",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-right",
+              "center_uv": [
+                0.7575000000000001,
+                0.425
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "raw_reply": "[[\"person\",345,58,538,700],[\"chair\",300,180,480,690],[\"table\",515,100,1000,750]]",
+        "finish_reason": "stop",
+        "inference_s": 2.3938395199993465,
+        "first_box_s": 1.3536709119998704,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 799.98,
+          "prompt_per_token_ms": 1.1869139465875371,
+          "prompt_per_second": 842.5210630265756,
+          "predicted_n": 59,
+          "predicted_ms": 1510.904,
+          "predicted_per_token_ms": 26.05006896551724,
+          "predicted_per_second": 38.38761430243086
+        },
+        "usage": {
+          "completion_tokens": 59,
+          "prompt_tokens": 674,
+          "total_tokens": 733,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "streaming": true,
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 799.98,
+          "token_generation_ms": 1510.904,
+          "vision_encode_interval_ms": 447.311,
+          "image_embedding_prefill_ms": 22.0,
+          "text_prefill_and_overhead_residual_ms": 330.669,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 73.187,
+          "tj-thermal": 79.218,
+          "soc2-thermal": 71.687,
+          "soc0-thermal": 72.656,
+          "cv0-thermal": 73.406,
+          "cpu-thermal": 79.218,
+          "cv1-thermal": 73.718,
+          "gpu-thermal": 78.25,
+          "cv2-thermal": 69.906
+        }
+      }
+    },
+    {
+      "image": "person_chair",
+      "repeat": 1,
+      "streaming": false,
+      "updates": [
+        {
+          "seconds": 2.418644704000144,
+          "status": "ok",
+          "boxes": 3,
+          "is_final": true
+        }
+      ],
+      "result": {
+        "model": "Qwen3-VL-2B-Instruct-Q8_0",
+        "profile": "array_four",
+        "image_max_tokens": 512,
+        "max_objects": 4,
+        "max_output_tokens": 160,
+        "input_sha256": "cacc9f715b697ed2966b935611c6ecc4076771491e5090d65271fc4c9774a205",
+        "raw_reply": "[[\"person\",345,58,538,700],[\"chair\",300,180,480,690],[\"table\",515,100,1000,750]]",
+        "finish_reason": "stop",
+        "inference_s": 2.400703679999424,
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 674,
+          "prompt_ms": 797.931,
+          "prompt_per_token_ms": 1.1838738872403562,
+          "prompt_per_second": 844.6845654574142,
+          "predicted_n": 59,
+          "predicted_ms": 1488.123,
+          "predicted_per_token_ms": 25.657293103448275,
+          "predicted_per_second": 38.9752728773092
+        },
+        "usage": {
+          "completion_tokens": 59,
+          "prompt_tokens": 674,
+          "total_tokens": 733,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "backend_breakdown_ms": {
+          "prompt_inclusive_ms": 797.931,
+          "token_generation_ms": 1488.123,
+          "vision_encode_interval_ms": 436.103,
+          "image_embedding_prefill_ms": 31.0,
+          "text_prefill_and_overhead_residual_ms": 330.828,
+          "measurement": "Host log intervals; vision/image stages are included in prompt time, not additive to it."
+        },
+        "temperature_c": {
+          "soc1-thermal": 73.687,
+          "tj-thermal": 79.718,
+          "soc2-thermal": 72.093,
+          "soc0-thermal": 73.156,
+          "cv0-thermal": 73.843,
+          "cpu-thermal": 79.718,
+          "cv1-thermal": 73.906,
+          "gpu-thermal": 78.656,
+          "cv2-thermal": 70.187
+        },
+        "status": "ok",
+        "detections": [
+          {
+            "label": "person",
+            "instance_key": "person#1",
+            "observation_id": "1:person#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              345,
+              58,
+              538,
+              700
+            ],
+            "bbox_normalized": [
+              0.345,
+              0.058,
+              0.538,
+              0.7
+            ],
+            "bbox_xyxy": [
+              662.4,
+              62.64,
+              1032.96,
+              756.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#bff255",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.4415,
+                0.379
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "chair",
+            "instance_key": "chair#1",
+            "observation_id": "1:chair#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              300,
+              180,
+              480,
+              690
+            ],
+            "bbox_normalized": [
+              0.3,
+              0.18,
+              0.48,
+              0.69
+            ],
+            "bbox_xyxy": [
+              576.0,
+              194.4,
+              921.6,
+              745.2
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#22c55e",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front",
+              "center_uv": [
+                0.39,
+                0.43499999999999994
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          },
+          {
+            "label": "table",
+            "instance_key": "table#1",
+            "observation_id": "1:table#1",
+            "persistent_landmark_id": null,
+            "source": "qwen3vl_grounding",
+            "confidence": null,
+            "bbox_1000": [
+              515,
+              100,
+              1000,
+              750
+            ],
+            "bbox_normalized": [
+              0.515,
+              0.1,
+              1.0,
+              0.75
+            ],
+            "bbox_xyxy": [
+              988.8,
+              108.0,
+              1920.0,
+              810.0
+            ],
+            "geometry_kind": "vlm_predicted_box",
+            "box_verified": false,
+            "color": "#3b82f6",
+            "position": {
+              "reference_frame": "camera_image",
+              "visual_direction": "Visual front-right",
+              "center_uv": [
+                0.7575000000000001,
+                0.425
+              ],
+              "source": "vlm_predicted_image_box",
+              "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+              "distance_m": null,
+              "bearing_rad": null,
+              "xyz_base_m": null,
+              "xyz_map_m": null,
+              "robot_frame_valid": false,
+              "navigation_valid": false
+            },
+            "localization_status": "model_prediction_unverified"
+          }
+        ],
+        "is_final": true,
+        "streaming": false,
+        "first_box_s": null
+      }
+    }
+  ],
+  "gpu_placement": {
+    "all_language_layers_cuda": true,
+    "vision_cuda": true,
+    "offloaded_layer_counts": [
+      [
+        "29",
+        "29"
+      ],
+      [
+        "29",
+        "29"
+      ]
+    ],
+    "log_evidence": [
+      "0.01.576.866 I load_tensors: offloaded 29/29 layers to GPU",
+      "0.01.576.881 I load_tensors:        CUDA0 model buffer size =  1743.77 MiB",
+      "0.03.512.313 I llama_context: flash_attn            = enabled",
+      "0.03.658.907 I llama_kv_cache:      CUDA0 KV buffer size =   448.00 MiB",
+      "0.05.285.288 I mtmd_backends: using CUDA0 backend"
+    ]
+  },
+  "server_stopped": true,
+  "inputs_unchanged": true
+}

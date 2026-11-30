@@ -1,0 +1,25 @@
+{
+  "model": "qwen3vl-4b",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/jpeg;base64,"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Locate the objects actually visible in the image. Allowed labels are chair, table, person, open door, closed door. A door is a room entrance, not a cabinet or a wall. Omit absent classes. Return at most 4 clearly visible real instances as a minified JSON array of arrays. Each object is [label,x1,y1,x2,y2], coordinates are integers normalized to 0-1000 and enclose the full visible object. Valid format examples (structure only): [] or [[\"chair\",100,200,500,800]]. Predict actual coordinates; do not copy the example values. Do not invent objects to fill the list. Skip uncertain objects and do not repeat the same instance. A cabinet, appliance or window is not a room-entry door. Pictures and posters are not real people. Return [] if no allowed real object is clearly visible. Recognize people, chairs and tables as well as doors; keep the correct class for each object. Use \"open door\" for a visible open room entrance or swung-away door, \"closed door\" for a door covering its entrance. A room door needs a doorway/frame; cabinets, drawers, worktops and furniture panels are not room doors. Surface color alone is not door evidence. Only a door leaf is expected to be a single solid color without complex multicolored patterns; this cue does not apply to people, chairs, tables or the room background visible through a genuinely open doorway."
+        }
+      ]
+    }
+  ],
+  "temperature": 0,
+  "max_tokens": 160,
+  "grammar": "root ::= \"[\" (item | item \",\" item | item \",\" item \",\" item | item \",\" item \",\" item \",\" item)? \"]\"\nitem ::= \"[\" label \",\" n \",\" n \",\" n \",\" n \"]\"\nlabel ::= \"\\\"chair\\\"\" | \"\\\"table\\\"\" | \"\\\"person\\\"\" | \"\\\"open door\\\"\" | \"\\\"closed door\\\"\"\nn ::= \"1000\" | [1-9] [0-9]{0,2} | \"0\"\n",
+  "cache_prompt": false,
+  "seed": 42
+}

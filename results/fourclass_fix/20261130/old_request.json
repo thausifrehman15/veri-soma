@@ -1,0 +1,25 @@
+{
+  "model": "qwen3vl-4b",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/jpeg;base64,"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Locate the objects actually visible in the image. Allowed singular labels are chair, table, person, door. A door is a room entrance, not a cabinet or a wall. Omit absent classes. Return at most 4 clearly visible real instances as a minified JSON array of arrays. Each chair, table or person is [label,x1,y1,x2,y2]. Each door is [\"door\",x1,y1,x2,y2,state], coordinates are integers normalized to 0-1000 and enclose the full visible object. Valid format examples (structure only): [] or [[\"chair\",100,200,500,800]]. Predict actual coordinates; do not copy the example values. Do not invent objects to fill the list. Skip uncertain objects and do not repeat the same instance. A cabinet, appliance or window is not a room-entry door. Pictures and posters are not real people. Return [] if no allowed real object is clearly visible. For each real room-entry door, state must be \"open\" or \"closed\". Use \"open\" when the door frame contains a clearly open doorway or the door leaf is visibly swung away. Use \"closed\" when the door leaf covers the doorway with no clearly open entrance. In this deployment, door leaves are mostly a single solid color with a simple surface. Reject a candidate door leaf containing complex multicolored patterns, dense lines, equipment or clutter. Normal door frames, handles and hinges are allowed. Apply this appearance rule to the door leaf, not to the room background visible through a genuinely open doorway. Locate the door first: an empty wall or floor area is not an open door. Enclose the full visible door or doorway, not only its handle. Append state only to door rows; keep other rows at five elements."
+        }
+      ]
+    }
+  ],
+  "temperature": 0,
+  "max_tokens": 160,
+  "grammar": "root ::= \"[\" (item | item \",\" item | item \",\" item \",\" item | item \",\" item \",\" item \",\" item)? \"]\"\nitem ::= door-item | other-item\nlabel ::= \"\\\"door\\\"\" | \"\\\"table\\\"\" | \"\\\"chair\\\"\" | \"\\\"person\\\"\"\nn ::= \"1000\" | [1-9] [0-9]{0,2} | \"0\"\ndoor-item ::= \"[\" \"\\\"door\\\"\" \",\" n \",\" n \",\" n \",\" n \",\" door-state \"]\"\nother-item ::= \"[\" other-label \",\" n \",\" n \",\" n \",\" n \"]\"\nother-label ::= \"\\\"table\\\"\" | \"\\\"chair\\\"\" | \"\\\"person\\\"\"\ndoor-state ::= \"\\\"open\\\"\" | \"\\\"closed\\\"\"\n",
+  "cache_prompt": false,
+  "seed": 42
+}

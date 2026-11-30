@@ -30,11 +30,11 @@ def make_synthetic_office_frame(width: int = 640, height: int = 360) -> np.ndarr
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Benchmark SOMA-Fuse Small-VLM inference time")
-    p.add_argument("--backend", choices=("ollama", "openai", "mock"), default="ollama")
-    p.add_argument("--model", default="qwen2.5vl:3b")
+    p = argparse.ArgumentParser(description="Benchmark VERI-SOMA Qwen3-VL inference time")
+    p.add_argument("--backend", choices=("ollama", "llama_cpp", "openai", "mock"), default="ollama")
+    p.add_argument("--model", default="qwen3-vl:2b")
     p.add_argument("--url", default="http://127.0.0.1:11434")
-    p.add_argument("--max-image-width", type=int, default=280)
+    p.add_argument("--max-image-width", type=int, default=512)
     p.add_argument("--runs", type=int, default=3, help="Number of warm runs after initial cold-load call")
     args = p.parse_args()
 

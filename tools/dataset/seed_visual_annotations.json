@@ -1,0 +1,48 @@
+{
+  "annotation_method": "assistant_visual_manual_review",
+  "annotation_scope": "Up to four largest clearly identifiable visible targets; not exhaustive dense detection ground truth",
+  "door_states": {"1134":"closed","2092":"closed","2152":"open","4304":"closed","4980":"closed","5275":"open","7725":"closed","7933":"open","8081":"open","8261":"open"},
+  "samples": [
+    {"frame": 1134, "scene": "corridor_glass_door", "boxes": [["door", 540, 0, 1450, 690]], "note": "Double-leaf entrance annotated as one doorway assembly; top truncated."},
+    {"frame": 2092, "scene": "corridor_glass_door", "boxes": [["door", 350, 0, 1010, 660]], "note": "Visible glass entrance assembly, top truncated."},
+    {"frame": 2152, "scene": "office_entry", "boxes": [["door", 595, 0, 1610, 850], ["person", 1598, 0, 1920, 1080], ["chair", 760, 270, 990, 585], ["chair", 1135, 285, 1370, 585], ["table", 956, 470, 1090, 575]], "note": "Open entrance, visible furniture and person at right; largest-four output excludes the small table."},
+    {"frame": 2355, "scene": "office_cafe", "boxes": [["chair", 20, 0, 700, 925], ["chair", 1050, 0, 1915, 905], ["table", 0, 225, 560, 840]], "note": "Two dominant white chairs and pedestal table; overlapping smaller objects outside the target budget are not an exhaustive detection annotation."},
+    {"frame": 2643, "scene": "office_workstations", "boxes": [["table", 0, 0, 425, 955], ["chair", 1405, 0, 1920, 715], ["table", 245, 340, 725, 615], ["chair", 1180, 130, 1405, 630]], "note": "Foreground desk and white chair are image-truncated; annotate visible bounds."},
+    {"frame": 2796, "scene": "office_person_near", "boxes": [["person", 70, 0, 440, 760], ["table", 790, 0, 1920, 865], ["chair", 870, 120, 1360, 695], ["table", 460, 290, 1030, 605]], "note": "Standing person's upper body extends beyond top image edge."},
+    {"frame": 3349, "scene": "office_seating", "boxes": [["chair", 1410, 190, 1920, 1055], ["chair", 245, 140, 650, 650], ["person", 1430, 0, 1760, 445], ["chair", 620, 265, 910, 645]], "note": "Only four dominant targets; distant backlit figures and small desks are outside this grounding target budget."},
+    {"frame": 3695, "scene": "office_person_near", "boxes": [["person", 1255, 0, 1920, 1075], ["table", 320, 190, 1370, 870], ["table", 85, 330, 555, 635], ["chair", 455, 255, 695, 700]], "note": "Person right/top truncated; two separate workstations."},
+    {"frame": 4304, "scene": "corridor_glass_door", "boxes": [["door", 20, 0, 955, 715]], "note": "Tilted viewpoint; glass doorway assembly visible at left."},
+    {"frame": 4410, "scene": "corridor_wall_mural", "boxes": [["door", 1550, 45, 1920, 520]], "note": "Car mural is not a target. Only actual glass doorway at the right edge is labeled."},
+    {"frame": 4963, "scene": "office_closed_door", "boxes": [["person", 405, 0, 1040, 930], ["door", 990, 0, 1750, 795]], "note": "Closed room-entry door partly occluded by the person; top outside image."},
+    {"frame": 4980, "scene": "office_closed_door", "boxes": [["person", 0, 0, 330, 920], ["door", 995, 0, 1745, 790]], "note": "Person clipped by left/top border; room door ahead, not blank wall panels."},
+    {"frame": 5275, "scene": "office_entry", "boxes": [["door", 140, 0, 1280, 910], ["chair", 650, 275, 985, 615], ["table", 930, 450, 1045, 620]], "note": "Open door assembly includes visible leaf at left and frame at right; distant stool/table only if visibly supported."},
+    {"frame": 5547, "scene": "office_white_chairs", "boxes": [["chair", 1210, 0, 1900, 1080], ["chair", 860, 150, 1290, 785], ["table", 0, 470, 400, 690], ["chair", 325, 480, 510, 690]], "note": "Two foreground white chairs and two larger background targets; partial foreground chairs remain valid visible targets."},
+    {"frame": 5802, "scene": "office_black_chairs", "boxes": [["chair", 785, 0, 1500, 1005], ["chair", 1580, 0, 1920, 855], ["chair", 0, 120, 165, 715], ["chair", 170, 295, 395, 640]], "note": "Four largest visible chairs; distant small furniture intentionally outside the target budget."},
+    {"frame": 6374, "scene": "office_white_chairs", "boxes": [["chair", 0, 0, 480, 1010], ["chair", 330, 0, 1020, 1000], ["chair", 1340, 0, 1735, 780], ["table", 0, 0, 1320, 805]], "note": "Highly overlapping foreground furniture; review visible desk outline carefully."},
+    {"frame": 7110, "scene": "office_workstations", "boxes": [["table", 1280, 0, 1920, 790], ["chair", 0, 65, 365, 665], ["table", 780, 355, 1265, 575], ["table", 0, 375, 195, 735]], "note": "Four dominant targets only; rear workstation box covers one desk, not the row of desks."},
+    {"frame": 7265, "scene": "office_cables", "boxes": [["table", 0, 0, 1920, 950], ["chair", 80, 125, 495, 735], ["chair", 395, 75, 875, 700]], "note": "Near desktop and supporting frame are severely image-truncated; deferred if visible extent is not reliable."},
+    {"frame": 7605, "scene": "office_person_near", "boxes": [["table", 1010, 0, 1920, 1035], ["chair", 0, 45, 525, 590], ["chair", 795, 115, 1105, 710], ["person", 1040, 0, 1300, 765]], "note": "Four dominant targets; upper body cropped by the image, visible person box includes trousers and shoes."},
+    {"frame": 7725, "scene": "office_closed_door", "boxes": [["door", 165, 0, 620, 665]], "note": "Room-entry door on left; kitchen cabinets and divider are not room-entry doors."},
+    {"frame": 7933, "scene": "office_entry_person", "boxes": [["person", 1080, 0, 1350, 745], ["door", 740, 0, 1310, 705]], "note": "Person in front of open entrance; visible door assembly partly occluded."},
+    {"frame": 8081, "scene": "office_entry", "boxes": [["door", 215, 0, 1285, 805]], "note": "Open two-leaf doorway assembly, clipped at top."},
+    {"frame": 8261, "scene": "office_entry", "boxes": [["door", 130, 0, 1460, 980]], "note": "Open doorway assembly and threshold; wall painting beyond doorway is not a target."},
+    {"frame": 8971, "scene": "office_seated_person", "boxes": [["table", 450, 0, 1290, 805], ["table", 1150, 65, 1895, 800], ["person", 300, 0, 765, 680], ["chair", 285, 100, 665, 735]], "note": "Seated person occluded by desk; only four largest targets, empty background chairs excluded by budget."}
+  ],
+  "negative_crops": [
+    {"frame":334,"name":"cabinet_panels","crop":[0,0,700,820],"note":"Cabinet faces and handles; excludes actual room door to right."},
+    {"frame":4410,"name":"wall_car_mural","crop":[0,0,1180,730],"note":"Car mural on wall; glass entrance outside crop."},
+    {"frame":1539,"name":"wall_graphic","crop":[0,0,800,730],"note":"Wall art and skirting; no room entrance within crop."},
+    {"frame":7725,"name":"kitchen_cabinets","crop":[1330,120,1920,870],"note":"Fixed kitchenette/cabinet surfaces, not room-entry doors or freestanding tables."},
+    {"frame":7265,"name":"wall_and_cables","crop":[1050,160,1820,900],"note":"Wall, floor and hanging cables; no chair/desk within crop."},
+    {"frame":7933,"name":"cabinet_and_bin","crop":[0,300,670,1000],"note":"Cabinets and waste bin; doorway and person outside crop."}
+  ],
+  "deferred_frames": [
+    {"frame":1309,"reason":"Distant door and adjacent room entries too small/soft for a high-quality first annotation batch."},
+    {"frame":1539,"reason":"Full frame distant doorway too soft; only a clear negative wall crop is used."},
+    {"frame":1826,"reason":"Distant person and multiple truncated room entries require closer review."},
+    {"frame":4125,"reason":"Very close doorway is heavily truncated; assembly extent ambiguous."},
+    {"frame":4566,"reason":"Low-light distant person/door boundaries uncertain."},
+    {"frame":4792,"reason":"Distant glass doorway softer than selected equivalent views."},
+    {"frame":6087,"reason":"Distant people/furniture are small and partly occluded; not used in initial seed."}
+  ]
+}

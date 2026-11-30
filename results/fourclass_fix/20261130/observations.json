@@ -1,0 +1,585 @@
+{
+  "phase": "complete",
+  "scope": "Classification probe on the owned live GPU server; live requests may add contention. Not a controlled latency benchmark.",
+  "templates": {
+    "old": {
+      "model": "qwen3vl-4b",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/jpeg;base64,"
+              }
+            },
+            {
+              "type": "text",
+              "text": "Locate the objects actually visible in the image. Allowed singular labels are chair, table, person, door. A door is a room entrance, not a cabinet or a wall. Omit absent classes. Return at most 4 clearly visible real instances as a minified JSON array of arrays. Each chair, table or person is [label,x1,y1,x2,y2]. Each door is [\"door\",x1,y1,x2,y2,state], coordinates are integers normalized to 0-1000 and enclose the full visible object. Valid format examples (structure only): [] or [[\"chair\",100,200,500,800]]. Predict actual coordinates; do not copy the example values. Do not invent objects to fill the list. Skip uncertain objects and do not repeat the same instance. A cabinet, appliance or window is not a room-entry door. Pictures and posters are not real people. Return [] if no allowed real object is clearly visible. For each real room-entry door, state must be \"open\" or \"closed\". Use \"open\" when the door frame contains a clearly open doorway or the door leaf is visibly swung away. Use \"closed\" when the door leaf covers the doorway with no clearly open entrance. In this deployment, door leaves are mostly a single solid color with a simple surface. Reject a candidate door leaf containing complex multicolored patterns, dense lines, equipment or clutter. Normal door frames, handles and hinges are allowed. Apply this appearance rule to the door leaf, not to the room background visible through a genuinely open doorway. Locate the door first: an empty wall or floor area is not an open door. Enclose the full visible door or doorway, not only its handle. Append state only to door rows; keep other rows at five elements."
+            }
+          ]
+        }
+      ],
+      "temperature": 0,
+      "max_tokens": 160,
+      "grammar": "root ::= \"[\" (item | item \",\" item | item \",\" item \",\" item | item \",\" item \",\" item \",\" item)? \"]\"\nitem ::= door-item | other-item\nlabel ::= \"\\\"door\\\"\" | \"\\\"table\\\"\" | \"\\\"chair\\\"\" | \"\\\"person\\\"\"\nn ::= \"1000\" | [1-9] [0-9]{0,2} | \"0\"\ndoor-item ::= \"[\" \"\\\"door\\\"\" \",\" n \",\" n \",\" n \",\" n \",\" door-state \"]\"\nother-item ::= \"[\" other-label \",\" n \",\" n \",\" n \",\" n \"]\"\nother-label ::= \"\\\"table\\\"\" | \"\\\"chair\\\"\" | \"\\\"person\\\"\"\ndoor-state ::= \"\\\"open\\\"\" | \"\\\"closed\\\"\"\n",
+      "cache_prompt": false,
+      "seed": 42
+    },
+    "new": {
+      "model": "qwen3vl-4b",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/jpeg;base64,"
+              }
+            },
+            {
+              "type": "text",
+              "text": "Locate the objects actually visible in the image. Allowed labels are chair, table, person, open door, closed door. A door is a room entrance, not a cabinet or a wall. Omit absent classes. Return at most 4 clearly visible real instances as a minified JSON array of arrays. Each object is [label,x1,y1,x2,y2], coordinates are integers normalized to 0-1000 and enclose the full visible object. Valid format examples (structure only): [] or [[\"chair\",100,200,500,800]]. Predict actual coordinates; do not copy the example values. Do not invent objects to fill the list. Skip uncertain objects and do not repeat the same instance. A cabinet, appliance or window is not a room-entry door. Pictures and posters are not real people. Return [] if no allowed real object is clearly visible. Recognize people, chairs and tables as well as doors; keep the correct class for each object. Use \"open door\" for a visible open room entrance or swung-away door, \"closed door\" for a door covering its entrance. A room door needs a doorway/frame; cabinets, drawers, worktops and furniture panels are not room doors. Surface color alone is not door evidence. Only a door leaf is expected to be a single solid color without complex multicolored patterns; this cue does not apply to people, chairs, tables or the room background visible through a genuinely open doorway."
+            }
+          ]
+        }
+      ],
+      "temperature": 0,
+      "max_tokens": 160,
+      "grammar": "root ::= \"[\" (item | item \",\" item | item \",\" item \",\" item | item \",\" item \",\" item \",\" item)? \"]\"\nitem ::= \"[\" label \",\" n \",\" n \",\" n \",\" n \"]\"\nlabel ::= \"\\\"chair\\\"\" | \"\\\"table\\\"\" | \"\\\"person\\\"\" | \"\\\"open door\\\"\" | \"\\\"closed door\\\"\"\nn ::= \"1000\" | [1-9] [0-9]{0,2} | \"0\"\n",
+      "cache_prompt": false,
+      "seed": 42
+    }
+  },
+  "model_command": [
+    "/home/unitree/VLM_Go2/runtime/llama_cpp_48ac7369/bin/llama-server",
+    "-m",
+    "/home/unitree/VLM_Go2/models/Qwen3-VL-2B-Instruct-GGUF/Qwen3VL-2B-Instruct-Q8_0.gguf",
+    "--mmproj",
+    "/home/unitree/VLM_Go2/models/Qwen3-VL-2B-Instruct-GGUF/mmproj-Qwen3VL-2B-Instruct-F16.gguf",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "46787",
+    "--alias",
+    "qwen3vl-2b",
+    "--parallel",
+    "1",
+    "-c",
+    "4096",
+    "-t",
+    "6",
+    "-ngl",
+    "99",
+    "--image-min-tokens",
+    "64",
+    "--image-max-tokens",
+    "512",
+    "-fa",
+    "on",
+    "--device",
+    "CUDA0",
+    "--mmproj-device",
+    "CUDA0",
+    "--cache-ram",
+    "0",
+    "--log-verbosity",
+    "4",
+    "--log-colors",
+    "off",
+    "--log-file",
+    "/home/unitree/VLM_Go2/runtime/live/qwen3_20261130T152703Z_Qw5fvH/model/backend.log"
+  ],
+  "inputs": [
+    {
+      "image": "person_chair",
+      "path": "runtime/reference_inputs/20261123/person_chair.jpg",
+      "sha256": "cacc9f715b697ed2966b935611c6ecc4076771491e5090d65271fc4c9774a205"
+    },
+    {
+      "image": "chairs_wall",
+      "path": "runtime/reference_inputs/20261123/chairs_wall.jpg",
+      "sha256": "841536711c74269c5cd494bc39866c199bd344f3bddae1827f732967202c7e82"
+    },
+    {
+      "image": "previous_view",
+      "path": "runtime/door_state_probe/previous_view.jpg",
+      "sha256": "a440ffa56370ab1456ffe05535cd20a68b93a2fd5107bbfbfeb39ce923e1a157"
+    },
+    {
+      "image": "current_view",
+      "path": "runtime/door_state_probe/current_view.jpg",
+      "sha256": "ec6315eecfd40d3c62dc710ed5b58f46537186af69017ba9e70af27fa0b05699"
+    },
+    {
+      "image": "00002235",
+      "path": "results/model_comparison/inputs/00002235.jpg",
+      "sha256": "95aa38114b7a7d5877e53ab5f17aefa86381222ac2137b5d5cda41563fa63737"
+    },
+    {
+      "image": "00002190",
+      "path": "results/model_comparison/inputs/00002190.jpg",
+      "sha256": "dbc259c7e516852c1c63c2cbbf5422deb991d4c57698881d0b98761fb2e415ea"
+    }
+  ],
+  "records": [
+    {
+      "image": "person_chair",
+      "variant": "old",
+      "repeat": 0,
+      "inference_s": 1.59717187199999,
+      "raw_reply": "[]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 897.283,
+        "prompt_per_token_ms": 1.040931554524362,
+        "prompt_per_second": 960.6779577903515,
+        "predicted_n": 2,
+        "predicted_ms": 30.451,
+        "predicted_per_token_ms": 30.451,
+        "predicted_per_second": 32.839644018258845
+      }
+    },
+    {
+      "image": "person_chair",
+      "variant": "new",
+      "repeat": 0,
+      "inference_s": 2.488672607999888,
+      "raw_reply": "[[\"person\",345,58,535,700],[\"chair\",300,180,480,690],[\"table\",515,100,1000,700]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 875.92,
+        "prompt_per_token_ms": 1.1004020100502512,
+        "prompt_per_second": 908.7587907571468,
+        "predicted_n": 59,
+        "predicted_ms": 1503.242,
+        "predicted_per_token_ms": 25.917965517241377,
+        "predicted_per_second": 38.583275347548835
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "variant": "new",
+      "repeat": 0,
+      "inference_s": 4.25008268800002,
+      "raw_reply": "[[\"chair\",100,0,400,700],[\"chair\",680,140,880,620],[\"chair\",0,140,100,620],[\"table\",180,200,460,650]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 867.928,
+        "prompt_per_token_ms": 1.090361809045226,
+        "prompt_per_second": 917.1267662755437,
+        "predicted_n": 74,
+        "predicted_ms": 1922.8,
+        "predicted_per_token_ms": 26.33972602739726,
+        "predicted_per_second": 37.965467027251925
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "variant": "old",
+      "repeat": 0,
+      "inference_s": 2.3852641600001334,
+      "raw_reply": "[]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 888.345,
+        "prompt_per_token_ms": 1.030562645011601,
+        "prompt_per_second": 970.3437290692241,
+        "predicted_n": 2,
+        "predicted_ms": 29.586,
+        "predicted_per_token_ms": 29.586,
+        "predicted_per_second": 33.799770161562904
+      }
+    },
+    {
+      "image": "previous_view",
+      "variant": "old",
+      "repeat": 0,
+      "inference_s": 2.9257497920000333,
+      "raw_reply": "[[\"door\",600,0,999,650,\"closed\"]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 891.658,
+        "prompt_per_token_ms": 1.0344060324825985,
+        "prompt_per_second": 966.7383682981592,
+        "predicted_n": 21,
+        "predicted_ms": 517.155,
+        "predicted_per_token_ms": 25.85775,
+        "predicted_per_second": 38.67312507855479
+      }
+    },
+    {
+      "image": "previous_view",
+      "variant": "new",
+      "repeat": 0,
+      "inference_s": 2.9132752960001653,
+      "raw_reply": "[[\"closed door\",600,0,1000,650]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 870.474,
+        "prompt_per_token_ms": 1.0935603015075377,
+        "prompt_per_second": 914.4443142471803,
+        "predicted_n": 21,
+        "predicted_ms": 578.246,
+        "predicted_per_token_ms": 28.9123,
+        "predicted_per_second": 34.58735555455637
+      }
+    },
+    {
+      "image": "current_view",
+      "variant": "new",
+      "repeat": 0,
+      "inference_s": 4.355909952000047,
+      "raw_reply": "[[\"person\",750,185,900,600],[\"chair\",750,345,880,600],[\"table\",880,200,1000,600],[\"open door\",200,0,500,600]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 871.103,
+        "prompt_per_token_ms": 1.0943505025125628,
+        "prompt_per_second": 913.7840186522146,
+        "predicted_n": 78,
+        "predicted_ms": 2078.579,
+        "predicted_per_token_ms": 26.99453246753247,
+        "predicted_per_second": 37.044538600649766
+      }
+    },
+    {
+      "image": "current_view",
+      "variant": "old",
+      "repeat": 0,
+      "inference_s": 2.901891199999909,
+      "raw_reply": "[[\"door\",180,0,350,600,\"open\"]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 912.499,
+        "prompt_per_token_ms": 1.0585835266821346,
+        "prompt_per_second": 944.6585694888433,
+        "predicted_n": 21,
+        "predicted_ms": 536.918,
+        "predicted_per_token_ms": 26.8459,
+        "predicted_per_second": 37.24963588480922
+      }
+    },
+    {
+      "image": "00002235",
+      "variant": "old",
+      "repeat": 0,
+      "inference_s": 2.4104357119999804,
+      "raw_reply": "[]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 915.208,
+        "prompt_per_token_ms": 1.0617262180974478,
+        "prompt_per_second": 941.8623963077246,
+        "predicted_n": 2,
+        "predicted_ms": 30.119,
+        "predicted_per_token_ms": 30.119,
+        "predicted_per_second": 33.2016335203692
+      }
+    },
+    {
+      "image": "00002235",
+      "variant": "new",
+      "repeat": 0,
+      "inference_s": 3.280121536000024,
+      "raw_reply": "[[\"chair\",0,250,140,690],[\"chair\",0,250,140,690]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 867.348,
+        "prompt_per_token_ms": 1.0896331658291456,
+        "prompt_per_second": 917.7400535886403,
+        "predicted_n": 36,
+        "predicted_ms": 920.31,
+        "predicted_per_token_ms": 26.294571428571427,
+        "predicted_per_second": 38.030663580749966
+      }
+    },
+    {
+      "image": "00002190",
+      "variant": "new",
+      "repeat": 0,
+      "inference_s": 3.6541612159999204,
+      "raw_reply": "[[\"table\",794,144,1000,654],[\"closed door\",0,144,1000,700]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 865.816,
+        "prompt_per_token_ms": 1.087708542713568,
+        "prompt_per_second": 919.363929518512,
+        "predicted_n": 43,
+        "predicted_ms": 1317.956,
+        "predicted_per_token_ms": 31.37990476190476,
+        "predicted_per_second": 31.86752820276246
+      }
+    },
+    {
+      "image": "00002190",
+      "variant": "old",
+      "repeat": 0,
+      "inference_s": 2.3981783039998845,
+      "raw_reply": "[]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 896.193,
+        "prompt_per_token_ms": 1.0396670533642691,
+        "prompt_per_second": 961.8463879990137,
+        "predicted_n": 2,
+        "predicted_ms": 30.761,
+        "predicted_per_token_ms": 30.761,
+        "predicted_per_second": 32.50869607620039
+      }
+    },
+    {
+      "image": "person_chair",
+      "variant": "new",
+      "repeat": 1,
+      "inference_s": 3.8811138880000726,
+      "raw_reply": "[[\"person\",345,58,535,700],[\"chair\",300,180,480,690],[\"table\",515,100,1000,700]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 871.78,
+        "prompt_per_token_ms": 1.0952010050251255,
+        "prompt_per_second": 913.0743995044621,
+        "predicted_n": 59,
+        "predicted_ms": 1512.686,
+        "predicted_per_token_ms": 26.080793103448276,
+        "predicted_per_second": 38.3423922744046
+      }
+    },
+    {
+      "image": "person_chair",
+      "variant": "old",
+      "repeat": 1,
+      "inference_s": 2.432237983999812,
+      "raw_reply": "[]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 891.758,
+        "prompt_per_token_ms": 1.0345220417633412,
+        "prompt_per_second": 966.6299601461383,
+        "predicted_n": 2,
+        "predicted_ms": 30.507,
+        "predicted_per_token_ms": 30.507,
+        "predicted_per_second": 32.77936211361327
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "variant": "old",
+      "repeat": 1,
+      "inference_s": 2.4447520319999967,
+      "raw_reply": "[]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 893.423,
+        "prompt_per_token_ms": 1.036453596287703,
+        "prompt_per_second": 964.8285302706557,
+        "predicted_n": 2,
+        "predicted_ms": 30.441,
+        "predicted_per_token_ms": 30.441,
+        "predicted_per_second": 32.85043198318058
+      }
+    },
+    {
+      "image": "chairs_wall",
+      "variant": "new",
+      "repeat": 1,
+      "inference_s": 4.301438656000073,
+      "raw_reply": "[[\"chair\",100,0,400,700],[\"chair\",680,140,880,620],[\"chair\",0,140,100,620],[\"table\",180,200,460,650]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 878.911,
+        "prompt_per_token_ms": 1.1041595477386934,
+        "prompt_per_second": 905.666216488359,
+        "predicted_n": 74,
+        "predicted_ms": 1970.573,
+        "predicted_per_token_ms": 26.99415068493151,
+        "predicted_per_second": 37.045062527498345
+      }
+    },
+    {
+      "image": "previous_view",
+      "variant": "new",
+      "repeat": 1,
+      "inference_s": 1.56466969600001,
+      "raw_reply": "[[\"closed door\",600,0,1000,650]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 876.485,
+        "prompt_per_token_ms": 1.101111809045226,
+        "prompt_per_second": 908.1729864173375,
+        "predicted_n": 21,
+        "predicted_ms": 590.359,
+        "predicted_per_token_ms": 29.517950000000003,
+        "predicted_per_second": 33.87769137084384
+      }
+    },
+    {
+      "image": "previous_view",
+      "variant": "old",
+      "repeat": 1,
+      "inference_s": 3.0069444800001293,
+      "raw_reply": "[[\"door\",600,0,999,650,\"closed\"]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 905.697,
+        "prompt_per_token_ms": 1.0506925754060326,
+        "prompt_per_second": 951.7531801474445,
+        "predicted_n": 21,
+        "predicted_ms": 532.529,
+        "predicted_per_token_ms": 26.62645,
+        "predicted_per_second": 37.55664010786267
+      }
+    },
+    {
+      "image": "current_view",
+      "variant": "old",
+      "repeat": 1,
+      "inference_s": 2.9283573759998944,
+      "raw_reply": "[[\"door\",180,0,350,600,\"open\"]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 907.948,
+        "prompt_per_token_ms": 1.0533039443155452,
+        "prompt_per_second": 949.393577605766,
+        "predicted_n": 21,
+        "predicted_ms": 531.618,
+        "predicted_per_token_ms": 26.580900000000003,
+        "predicted_per_second": 37.620998536543155
+      }
+    },
+    {
+      "image": "current_view",
+      "variant": "new",
+      "repeat": 1,
+      "inference_s": 4.532849791999979,
+      "raw_reply": "[[\"person\",750,185,900,600],[\"chair\",750,345,880,600],[\"table\",880,200,1000,600],[\"open door\",200,0,500,600]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 900.739,
+        "prompt_per_token_ms": 1.1315816582914573,
+        "prompt_per_second": 883.7188131079037,
+        "predicted_n": 78,
+        "predicted_ms": 2115.224,
+        "predicted_per_token_ms": 27.47044155844156,
+        "predicted_per_second": 36.40276396258741
+      }
+    },
+    {
+      "image": "00002235",
+      "variant": "new",
+      "repeat": 1,
+      "inference_s": 3.3646415359999082,
+      "raw_reply": "[[\"chair\",0,250,140,690],[\"chair\",0,250,140,690]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 892.983,
+        "prompt_per_token_ms": 1.1218379396984923,
+        "prompt_per_second": 891.3943490525577,
+        "predicted_n": 36,
+        "predicted_ms": 942.149,
+        "predicted_per_token_ms": 26.918542857142857,
+        "predicted_per_second": 37.1491133568045
+      }
+    },
+    {
+      "image": "00002235",
+      "variant": "old",
+      "repeat": 1,
+      "inference_s": 2.497309983999912,
+      "raw_reply": "[]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 933.26,
+        "prompt_per_token_ms": 1.0826682134570766,
+        "prompt_per_second": 923.6440006000472,
+        "predicted_n": 2,
+        "predicted_ms": 30.907,
+        "predicted_per_token_ms": 30.907,
+        "predicted_per_second": 32.355129905846574
+      }
+    },
+    {
+      "image": "00002190",
+      "variant": "old",
+      "repeat": 1,
+      "inference_s": 2.537325984000063,
+      "raw_reply": "[]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 862,
+        "prompt_ms": 933.008,
+        "prompt_per_token_ms": 1.0823758700696056,
+        "prompt_per_second": 923.8934714386157,
+        "predicted_n": 2,
+        "predicted_ms": 31.192,
+        "predicted_per_token_ms": 31.192,
+        "predicted_per_second": 32.05950243652219
+      }
+    },
+    {
+      "image": "00002190",
+      "variant": "new",
+      "repeat": 1,
+      "inference_s": 3.794879551999884,
+      "raw_reply": "[[\"table\",794,144,1000,654],[\"closed door\",0,144,1000,700]]",
+      "finish_reason": "stop",
+      "timings": {
+        "cache_n": 0,
+        "prompt_n": 796,
+        "prompt_ms": 908.144,
+        "prompt_per_token_ms": 1.1408844221105527,
+        "prompt_per_second": 876.5129759157138,
+        "predicted_n": 43,
+        "predicted_ms": 1345.587,
+        "predicted_per_token_ms": 32.03778571428571,
+        "predicted_per_second": 31.213143408787392
+      }
+    }
+  ]
+}

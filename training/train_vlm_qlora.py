@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Train Model 2 (External GPU): 4-bit QLoRA fine-tuning of Qwen2.5-VL-3B-Instruct on Go2 SOMA-Fuse episodes.
+"""Train Model 2 (External GPU): 4-bit QLoRA fine-tuning of Qwen3-VL-2B-Instruct on Go2 VERI-SOMA episodes.
 
 Run on an external 16-24 GB GPU workstation or cloud instance after installing `training/requirements_gpu.txt`:
   1. Export dataset from Go2 logs:
        python3 training/export_vlm_dataset.py --episodes-root datasets --out-dir datasets/vlm_sft
-  2. Fine-tune Qwen2.5-VL-3B with QLoRA + save merged model:
+  2. Fine-tune Qwen3-VL-2B-Instruct with QLoRA + save merged model:
        python3 training/train_vlm_qlora.py --train-jsonl datasets/vlm_sft/vlm_sft_train.jsonl --merge-out checkpoints/go2_soma_vlm_merged
-  3. Convert to Q4_K_M GGUF (via llama.cpp convert_hf_to_gguf.py) and deploy on Jetson Orin Ollama:
+  3. Convert to Q8_0 / Q4_K_M GGUF + FP16 mmproj (via llama.cpp) and deploy on Jetson Orin CUDA llama-server or Ollama:
        ollama create go2-soma-vlm -f training/Modelfile.go2_vlm
 """
 
@@ -36,8 +36,8 @@ class Go2VLMJsonlDataset(Dataset):
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="4-bit QLoRA fine-tuning for Go2-SOMA-VLM (Qwen2.5-VL-3B-Instruct)")
-    p.add_argument("--base-model", default="Qwen/Qwen2.5-VL-3B-Instruct")
+    p = argparse.ArgumentParser(description="4-bit QLoRA fine-tuning for Go2-SOMA-VLM (Qwen3-VL-2B-Instruct)")
+    p.add_argument("--base-model", default="Qwen/Qwen3-VL-2B-Instruct")
     p.add_argument("--train-jsonl", required=True, help="Path to vlm_sft_train.jsonl from export_vlm_dataset.py")
     p.add_argument("--out-adapter", default="checkpoints/go2_soma_vlm_lora")
     p.add_argument("--merge-out", default="", help="Optional path to save merged 16-bit HF weights for GGUF export")
@@ -50,6 +50,14 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def _resolve_qwen3_vl_cls():
+    import transformers
+
+    if hasattr(transformers, "Qwen3VLForConditionalGeneration"):
+        return transformers.Qwen3VLForConditionalGeneration
+    return transformers.AutoModelForImageTextToText
+
+
 def main() -> int:
     args = parse_args()
     ds = Go2VLMJsonlDataset(Path(args.train_jsonl))
@@ -58,7 +66,7 @@ def main() -> int:
 
     first = ds[0]
     img = Image.open(first["image"]).convert("RGB")
-    print(f"Verified {len(ds)} multimodal Go2 SOMA-Fuse samples (sample[0] image={img.size}).")
+    print(f"Verified {len(ds)} multimodal Go2 VERI-SOMA samples (sample[0] image={img.size}).")
     if args.dry_run_check:
         return 0
 
@@ -67,10 +75,10 @@ def main() -> int:
         from transformers import (
             AutoProcessor,
             BitsAndBytesConfig,
-            Qwen2_5_VLForConditionalGeneration,
             Trainer,
             TrainingArguments,
         )
+        vlm_cls = _resolve_qwen3_vl_cls()
     except ImportError as exc:
         raise SystemExit(
             f"Missing GPU QLoRA packages ({exc}). Install in a virtualenv on your GPU host:\n"
@@ -84,7 +92,7 @@ def main() -> int:
         bnb_4bit_compute_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
     )
     processor = AutoProcessor.from_pretrained(args.base_model, min_pixels=256 * 28 * 28, max_pixels=512 * 28 * 28)
-    model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+    model = vlm_cls.from_pretrained(
         args.base_model,
         quantization_config=bnb_cfg,
         device_map="auto",
@@ -151,7 +159,7 @@ def main() -> int:
         from peft import PeftModel
 
         print(f"Merging LoRA adapter into 16-bit base model -> {args.merge_out}...")
-        base_fp16 = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+        base_fp16 = vlm_cls.from_pretrained(
             args.base_model, torch_dtype=torch.float16, device_map="cpu"
         )
         merged = PeftModel.from_pretrained(base_fp16, str(out_adapter)).merge_and_unload()

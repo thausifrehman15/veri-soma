@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export recorded Go2 multimodal episodes into Qwen2.5-VL instruction-tuning JSONL for QLoRA fine-tuning."""
+"""Export recorded Go2 multimodal episodes into Qwen3-VL instruction-tuning JSONL for QLoRA fine-tuning."""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def export_vlm_sft_jsonl(episode_dirs: List[Path], out_dir: Path) -> Dict[str, i
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Export Go2 SOMA-Fuse episodes into Qwen2.5-VL QLoRA JSONL dataset")
+    p = argparse.ArgumentParser(description="Export Go2 VERI-SOMA episodes into Qwen3-VL QLoRA JSONL dataset")
     p.add_argument("--episodes-root", default=str(REPO_ROOT / "datasets"), help="Root folder containing recorded episode dirs")
     p.add_argument("--out-dir", default=str(REPO_ROOT / "datasets" / "vlm_sft"), help="Output directory for train/val JSONL")
     p.add_argument("--synthetic-demo", action="store_true", help="Generate synthetic keyframe episodes if none recorded yet")

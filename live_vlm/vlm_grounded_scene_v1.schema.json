@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pure VLM observation, not a navigation command",
+  "type": "object",
+  "required": [
+    "schema",
+    "source",
+    "status",
+    "sequence",
+    "input_jpeg_sha256",
+    "coordinate_system",
+    "detections",
+    "door_exit",
+    "navigation_ready",
+    "movement_commands_sent",
+    "occupancy_grid",
+    "route",
+    "slam_handoff"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vlm_grounded_scene/v1"
+    },
+    "source": {
+      "const": "qwen2vl_only"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "invalid_response",
+        "stale_result",
+        "insufficient_visual_detail"
+      ]
+    },
+    "coordinate_system": {
+      "const": "normalized_0_1000"
+    },
+    "navigation_ready": {
+      "const": false
+    },
+    "movement_commands_sent": {
+      "const": false
+    },
+    "occupancy_grid": {
+      "type": "null"
+    },
+    "route": {
+      "type": "null"
+    },
+    "detections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "source",
+          "confidence",
+          "bbox_1000",
+          "bbox_normalized",
+          "bbox_xyxy",
+          "box_verified",
+          "position",
+          "observation_id",
+          "persistent_landmark_id"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "const": "qwen2vl_grounding"
+          },
+          "confidence": {
+            "type": "null"
+          },
+          "box_verified": {
+            "const": false
+          },
+          "persistent_landmark_id": {
+            "type": "null"
+          },
+          "bbox_1000": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000
+                }
+              }
+            ]
+          },
+          "position": {
+            "type": "object",
+            "properties": {
+              "reference_frame": {
+                "const": "camera_image"
+              },
+              "distance_m": {
+                "type": "null"
+              },
+              "bearing_rad": {
+                "type": "null"
+              },
+              "xyz_base_m": {
+                "type": "null"
+              },
+              "xyz_map_m": {
+                "type": "null"
+              },
+              "robot_frame_valid": {
+                "const": false
+              },
+              "navigation_valid": {
+                "const": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "door_exit": {
+      "type": "object",
+      "required": [
+        "schema",
+        "state",
+        "motion_enabled",
+        "command_issued",
+        "navigation_valid",
+        "action_proposal"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vlm_door_exit/v1"
+        },
+        "motion_enabled": {
+          "const": false
+        },
+        "command_issued": {
+          "const": false
+        },
+        "navigation_valid": {
+          "const": false
+        },
+        "door_open": {
+          "type": "null"
+        },
+        "opening_width_m": {
+          "type": "null"
+        },
+        "is_exit": {
+          "type": "null"
+        },
+        "goal_pose_map": {
+          "type": "null"
+        },
+        "action_proposal": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "action",
+                "executable",
+                "goal_pose_map"
+              ],
+              "properties": {
+                "action": {
+                  "const": "exit_through_door"
+                },
+                "executable": {
+                  "const": false
+                },
+                "goal_pose_map": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "slam_handoff": {
+      "type": "object",
+      "properties": {
+        "ready": {
+          "const": false
+        },
+        "metric_geometry": {
+          "type": "null"
+        }
+      }
+    },
+    "display_detections": {
+      "type": "array"
+    },
+    "display_stability": {
+      "type": "object"
+    },
+    "scene_gate": {
+      "type": "object"
+    }
+  }
+}

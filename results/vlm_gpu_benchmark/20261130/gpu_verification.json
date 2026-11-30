@@ -1,0 +1,28 @@
+{
+  "placement": {
+    "all_language_layers_cuda": true,
+    "vision_cuda": true,
+    "offloaded_layer_counts": [
+      [
+        "29",
+        "29"
+      ],
+      [
+        "29",
+        "29"
+      ]
+    ],
+    "log_evidence": [
+      "0.01.458.880 I load_tensors: offloaded 29/29 layers to GPU",
+      "0.01.458.891 I load_tensors:        CUDA0 model buffer size =  1743.77 MiB",
+      "0.02.142.497 I llama_context: flash_attn            = enabled",
+      "0.02.283.933 I llama_kv_cache:      CUDA0 KV buffer size =   448.00 MiB",
+      "0.03.135.250 I mtmd_backends: using CUDA0 backend"
+    ]
+  },
+  "activity": {
+    "samples": 232,
+    "peak_gpu_utilization_percent": 99,
+    "samples_with_gpu_activity": 198
+  }
+}

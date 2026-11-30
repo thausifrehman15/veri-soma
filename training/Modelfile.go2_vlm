@@ -1,10 +1,15 @@
-# Ollama Modelfile for deploying your fine-tuned Go2-SOMA-VLM (or base Qwen2.5-VL-3B) on Jetson Orin 16GB.
+# Ollama Modelfile for deploying your fine-tuned Go2-SOMA-VLM (or base Qwen3-VL-2B) on Jetson Orin 16GB.
 #
-# Option A (Use your QLoRA-merged GGUF exported from training/train_vlm_qlora.py):
-#   Uncomment the FROM ./go2_soma_vlm_q4_k_m.gguf line below once copied to this machine.
-# Option B (Start immediately from base qwen2.5vl:3b with SOMA-Fuse system prompt & Orin memory limits):
-FROM qwen2.5vl:3b
-# FROM ./go2_soma_vlm_q4_k_m.gguf
+# Note: For lowest latency + strict 2D bounding boxes + Door Open/Closed + irregular floor Path on Go2 Orin NX,
+# you can also run the pinned CUDA llama.cpp (`48ac7369`) backend directly with:
+#   models/Qwen3-VL-2B-Instruct-GGUF/Qwen3VL-2B-Instruct-Q8_0.gguf + mmproj-Qwen3VL-2B-Instruct-F16.gguf
+# via `bash live_vlm/run_qwen3_compact.sh` or `./scripts/launch_go2_vlm.sh --backend llama_cpp`.
+#
+# Option A (Use your QLoRA-merged Qwen3-VL GGUF exported from training/train_vlm_qlora.py):
+#   Uncomment the FROM ./go2_soma_qwen3_vl_q8_0.gguf line below once copied to this machine.
+# Option B (Start immediately from base qwen3-vl:2b with VERI-SOMA system prompt & Orin memory limits):
+FROM qwen3-vl:2b
+# FROM ./go2_soma_qwen3_vl_q8_0.gguf
 
 PARAMETER temperature 0.1
 PARAMETER num_ctx 2048

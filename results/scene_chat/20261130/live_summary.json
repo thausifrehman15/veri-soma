@@ -1,0 +1,161 @@
+{
+  "model": "Qwen3-VL-2B-Instruct-Q8_0",
+  "profile": "scene_path",
+  "input_sequence": 18,
+  "input_sha256": "4c394951dcda07c2993b457193c00a022153e2e134b89b6fac968578b0c6331c",
+  "status": "ok",
+  "inference_s": 3.1842292479996104,
+  "first_box_s": 1.826584415999605,
+  "raw_reply": "[[\"chair\",150,150,330,580],[\"table\",0,0,450,680],[\"closed door\",600,0,880,520],[\"path\",0,520,1000,1000]]",
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 900,
+    "prompt_ms": 1211.756,
+    "prompt_per_token_ms": 1.3463955555555556,
+    "prompt_per_second": 742.7237826757201,
+    "predicted_n": 73,
+    "predicted_ms": 1857.877,
+    "predicted_per_token_ms": 25.80384722222222,
+    "predicted_per_second": 38.75391105008566
+  },
+  "run": "/home/unitree/VLM_Go2/runtime/live/qwen3_20261130T165542Z_XJDPh8",
+  "gpu_language_layers": "29/29",
+  "gpu_vision": true,
+  "detections": [
+    {
+      "label": "chair",
+      "door_state": null,
+      "bbox_1000": [
+        150,
+        150,
+        330,
+        580
+      ],
+      "color": "#22c55e",
+      "position": {
+        "reference_frame": "camera_image",
+        "visual_direction": "Visual front-left",
+        "center_uv": [
+          0.24,
+          0.365
+        ],
+        "image_horizontal": "left",
+        "image_vertical": "middle",
+        "depth_order": null,
+        "source": "vlm_predicted_image_box",
+        "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+        "distance_m": null,
+        "bearing_rad": null,
+        "xyz_base_m": null,
+        "xyz_map_m": null,
+        "robot_frame_valid": false,
+        "navigation_valid": false
+      },
+      "passability_verified": null,
+      "route_available": null
+    },
+    {
+      "label": "table",
+      "door_state": null,
+      "bbox_1000": [
+        0,
+        0,
+        450,
+        680
+      ],
+      "color": "#3b82f6",
+      "position": {
+        "reference_frame": "camera_image",
+        "visual_direction": "Visual front-left",
+        "center_uv": [
+          0.225,
+          0.34
+        ],
+        "image_horizontal": "left",
+        "image_vertical": "middle",
+        "depth_order": null,
+        "source": "vlm_predicted_image_box",
+        "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+        "distance_m": null,
+        "bearing_rad": null,
+        "xyz_base_m": null,
+        "xyz_map_m": null,
+        "robot_frame_valid": false,
+        "navigation_valid": false
+      },
+      "passability_verified": null,
+      "route_available": null
+    },
+    {
+      "label": "door",
+      "door_state": "closed",
+      "bbox_1000": [
+        600,
+        0,
+        880,
+        520
+      ],
+      "color": "#ef4444",
+      "position": {
+        "reference_frame": "camera_image",
+        "visual_direction": "Visual front-right",
+        "center_uv": [
+          0.74,
+          0.26
+        ],
+        "image_horizontal": "right",
+        "image_vertical": "upper",
+        "depth_order": null,
+        "source": "vlm_predicted_image_box",
+        "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+        "distance_m": null,
+        "bearing_rad": null,
+        "xyz_base_m": null,
+        "xyz_map_m": null,
+        "robot_frame_valid": false,
+        "navigation_valid": false
+      },
+      "passability_verified": null,
+      "route_available": null
+    },
+    {
+      "label": "path",
+      "door_state": null,
+      "bbox_1000": [
+        0,
+        520,
+        1000,
+        1000
+      ],
+      "color": "#06b6d4",
+      "position": {
+        "reference_frame": "camera_image",
+        "visual_direction": "Visual front",
+        "center_uv": [
+          0.5,
+          0.76
+        ],
+        "image_horizontal": "center",
+        "image_vertical": "lower",
+        "depth_order": null,
+        "source": "vlm_predicted_image_box",
+        "robot_alignment": "front_facing_camera_assumed_uncalibrated",
+        "distance_m": null,
+        "bearing_rad": null,
+        "xyz_base_m": null,
+        "xyz_map_m": null,
+        "robot_frame_valid": false,
+        "navigation_valid": false
+      },
+      "passability_verified": false,
+      "route_available": false
+    }
+  ],
+  "source_hashes": {
+    "live_vlm/qwen3_fourclass.py": "ac24431f8d835dc96ccea0a0f0bebc90c71ef785ceae2f4ef6d07a02e4e8ccaf",
+    "live_vlm/qwen3_stream.py": "fad47427cf7835b3c0043b10e765a095eea1baf134272b96b0bfc240b30c5c27",
+    "live_vlm/go2_qwen3_fast.py": "d535bfafbb0b9c0ab0e4fe0b877d63864f357a2c58c5ae60430b67f2728c396b",
+    "live_vlm/go2_fast_preview.py": "171b63965a4b31cbe219d39c1e31a02733c77734ae139f82680fe7ee682eef18",
+    "live_vlm/go2_vlm_recognition.py": "a0758289ddb76bdbb90f39033991a54f5f62452d8096f3d428c2e752030cb284"
+  }
+}

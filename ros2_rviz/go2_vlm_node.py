@@ -37,7 +37,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from ros2_rviz.go2_rviz_bridge import numpy_bgr_to_compressed_image, quaternion_to_rpy, rpy_to_quaternion
 from scripts.go2_goto_marker import resolve_safe_station_goal
-from vlm.cogfuse_model import CognitiveDecision, SomaCognitiveEngine
+try:
+    from vlm.cogfuse_model import CognitiveDecision, SomaCognitiveEngine
+except ImportError:
+    CognitiveDecision = Any  # type: ignore[assignment,misc]
+    SomaCognitiveEngine = None  # type: ignore[assignment]
 from vlm.semantic_map import SemanticMapStore, classify_object_category
 from vlm.sensor_context import (
     GeoStatus,
@@ -54,6 +58,7 @@ from vlm.sensor_context import (
     verify_and_filter_vlm_objects,
 )
 from vlm.vlm_client import VLMConfig, create_vlm_client
+from live_vlm.go2_vlm_stability import StaticInferenceGate
 
 
 def render_soma_hud_bgr(
@@ -66,7 +71,7 @@ def render_soma_hud_bgr(
     model_name: str,
     inferring: bool,
 ) -> Optional[np.ndarray]:
-    """Render live VERI-SOMA telemetry, object reticles, and VLM caption onto the camera frame for Foxglove."""
+    """Render live VERI-SOMA telemetry, Qwen3-VL 2D boxes, irregular floor Path, and VLM caption onto camera HUD."""
     arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
     bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if bgr is None:
@@ -96,8 +101,31 @@ def render_soma_hud_bgr(
     cv2.putText(vis, line1, (10, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.46, act_color, 1, cv2.LINE_AA)
     cv2.putText(vis, line2, (10, 43), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (215, 225, 240), 1, cv2.LINE_AA)
 
-    # Draw detected VLM objects, doors (open/closed), people, and hazards along horizontal bearing x_norm
     if vlm_parsed:
+        # Render CPU-GrabCut refined irregular floor Path polygon (preserving interior obstacle holes)
+        floor_path = vlm_parsed.get("floor_path")
+        if isinstance(floor_path, dict) and floor_path.get("polygon_normalized"):
+            poly_norm = floor_path.get("polygon_normalized") or []
+            if len(poly_norm) >= 3:
+                path_mask = np.zeros((h, w), dtype=np.uint8)
+                ext_pts = np.array(
+                    [[int(round(float(px) * w)), int(round(float(py) * h))] for px, py in poly_norm],
+                    dtype=np.int32,
+                )
+                cv2.fillPoly(path_mask, [ext_pts], 255)
+                for hole in floor_path.get("polygon_holes_normalized") or []:
+                    if len(hole) >= 3:
+                        hole_pts = np.array(
+                            [[int(round(float(px) * w)), int(round(float(py) * h))] for px, py in hole],
+                            dtype=np.int32,
+                        )
+                        cv2.fillPoly(path_mask, [hole_pts], 0)
+                cyan_layer = np.zeros_like(vis)
+                cyan_layer[:, :] = (212, 182, 6)  # BGR translucent cyan (#06b6d4)
+                active = path_mask > 0
+                vis[active] = cv2.addWeighted(vis, 0.68, cyan_layer, 0.32, 0)[active]
+
+        # Draw detected Qwen3-VL objects (2D bounding boxes when grounded, x_norm reticle fallback)
         cy_mid = int(h * 0.52)
         for obj in (vlm_parsed.get("objects") or [])[:8]:
             xc = int(max(24, min(w - 24, float(obj.get("x_norm", 0.5)) * w)))
@@ -108,14 +136,23 @@ def render_soma_hud_bgr(
             if cat == "person":
                 col = (235, 90, 255)
             elif cat == "door":
-                col = (80, 240, 110) if st == "open" else (45, 165, 255)
+                col = (94, 197, 34) if st == "open" else (68, 68, 239)
             elif cat == "display":
                 col = (255, 140, 200)
             else:
                 col = (245, 215, 60)
             lbl = f"{raw_lbl}{st_tag} (~{float(obj.get('approx_dist_m', 0) or 0):.1f}m)"
-            cv2.circle(vis, (xc, cy_mid), 10, col, 2, cv2.LINE_AA)
-            cv2.putText(vis, lbl, (max(6, xc - 50), cy_mid - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.43, col, 1, cv2.LINE_AA)
+            bbox = obj.get("bbox_1000")
+            if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+                x1 = int(max(2, min(w - 3, round(float(bbox[0]) / 1000.0 * w))))
+                y1 = int(max(56, min(h - 42, round(float(bbox[1]) / 1000.0 * h))))
+                x2 = int(max(x1 + 4, min(w - 2, round(float(bbox[2]) / 1000.0 * w))))
+                y2 = int(max(y1 + 4, min(h - 40, round(float(bbox[3]) / 1000.0 * h))))
+                cv2.rectangle(vis, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
+                cv2.putText(vis, lbl, (x1, max(68, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.43, col, 1, cv2.LINE_AA)
+            else:
+                cv2.circle(vis, (xc, cy_mid), 10, col, 2, cv2.LINE_AA)
+                cv2.putText(vis, lbl, (max(6, xc - 50), cy_mid - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.43, col, 1, cv2.LINE_AA)
 
         for hz in (vlm_parsed.get("hazards") or [])[:4]:
             xc = int(max(24, min(w - 24, float(hz.get("x_norm", 0.5)) * w)))
@@ -178,8 +215,10 @@ class Go2SomaVLMNode(Node):
                 api_key=args.api_key,
                 timeout_sec=args.timeout_sec,
                 max_image_width=args.max_image_width,
+                qwen3_profile=args.qwen3_profile,
             )
         )
+        self.static_gate = StaticInferenceGate() if args.static_gate else None
 
         # Latest sensor & cognitive state
         self._latest_jpeg: Optional[bytes] = None
@@ -250,6 +289,21 @@ class Go2SomaVLMNode(Node):
         )
 
     def _check_backend_ready(self) -> None:
+        if self.args.backend == "llama_cpp":
+            try:
+                r = requests.get(self.args.url.rstrip("/") + "/health", timeout=3.0)
+                r.raise_for_status()
+                self.get_logger().info(
+                    f"CUDA llama-server reachable at {self.args.url} — using Qwen3-VL '{self.args.model}' "
+                    f"(profile={self.args.qwen3_profile})."
+                )
+            except Exception as exc:
+                self.get_logger().warning(
+                    f"Could not reach llama-server at {self.args.url} ({exc}). "
+                    "Start Qwen3-VL server (e.g. live_vlm/run_qwen3_compact.sh or runtime/llama_cpp_48ac7369/bin/llama-server)."
+                )
+            return
+
         if self.args.backend != "ollama":
             return
         is_local = any(h in self.args.url for h in ("127.0.0.1", "localhost", "0.0.0.0"))
@@ -262,10 +316,11 @@ class Go2SomaVLMNode(Node):
 
             matched = next((n for n in names if self.args.model == n or n.startswith(self.args.model + ":")), None)
             if matched is None:
-                # Prefer true small VLMs (<= 4.2 GB) first on local Jetson Orin so we never exhaust 16GB RAM!
-                vlm_cands = [
-                    n for n in names if any(k in n.lower() for k in ("moondream", "vl", "llava", "gemma3", "smolvlm"))
-                ]
+                # Prefer Qwen3-VL small VLMs (<= 4.2 GB) first on local Jetson Orin so we never exhaust 16GB RAM!
+                vlm_cands = sorted(
+                    [n for n in names if any(k in n.lower() for k in ("qwen3", "moondream", "vl", "llava", "gemma3", "smolvlm"))],
+                    key=lambda n: (0 if "qwen3" in n.lower() else 1, sizes_gb.get(n, 9.9)),
+                )
                 small_cands = [n for n in vlm_cands if sizes_gb.get(n, 0.0) <= 4.2 or not is_local]
                 if small_cands:
                     fallback = small_cands[0]
@@ -292,11 +347,11 @@ class Go2SomaVLMNode(Node):
                 self.get_logger().error(
                     f"Model '{matched}' is {sz:.1f} GB (7B+) — too large for 16GB Jetson Orin alongside SLAM/Nav2 "
                     "(causes swap thrashing & 90s timeouts)! Unloaded it from RAM and switched to safe preview mode.\n"
-                    "  -> Install a true small VLM on Orin:  ollama pull moondream   (1.7 GB, ~1.5s)  OR  ollama pull qwen2.5vl:3b  (3.2 GB)\n"
-                    "  -> OR offload to your GPU PC:         ./scripts/launch_go2_vlm.sh --url http://<GPU_PC_IP>:11434 --model qwen2.5vl:7b"
+                    "  -> Install Qwen3-VL-2B on Orin:   ollama pull qwen3-vl:2b  (or run CUDA llama.cpp --backend llama_cpp)\n"
+                    "  -> OR offload to your GPU PC:     ./scripts/launch_go2_vlm.sh --url http://<GPU_PC_IP>:11434 --model qwen3-vl:4b"
                 )
-                self.vlm_client = create_vlm_client(VLMConfig(backend="mock", model=f"ram-guard({matched}->pull-moondream)"))
-                self.args.model = "pull-moondream-or-3b"
+                self.vlm_client = create_vlm_client(VLMConfig(backend="mock", model=f"ram-guard({matched}->qwen3-vl:2b)"))
+                self.args.model = "pull-qwen3-vl-2b"
                 return
 
             if matched:
@@ -307,11 +362,11 @@ class Go2SomaVLMNode(Node):
                 )
             else:
                 self.get_logger().warning(
-                    f"No small VLM found in Ollama {names}! Run: ollama pull moondream  (1.7 GB) or ollama pull qwen2.5vl:3b"
+                    f"No small VLM found in Ollama {names}! Run: ollama pull qwen3-vl:2b (or use --backend llama_cpp with Qwen3VL-2B-Instruct-Q8_0.gguf)"
                 )
         except Exception as exc:
             self.get_logger().warning(
-                f"Could not reach Ollama at {self.args.url} ({exc}). Ensure 'ollama serve' is running."
+                f"Could not reach Ollama at {self.args.url} ({exc}). Ensure 'ollama serve' or CUDA 'llama-server' (--backend llama_cpp) is running."
             )
 
     def _on_cam_comp(self, msg: CompressedImage) -> None:
@@ -577,6 +632,14 @@ class Go2SomaVLMNode(Node):
                 ang_inc = float(scan_msg.angle_increment) if scan_msg else (2.0 * math.pi) / 360.0
                 geo = self.geo_mon.update(frame, (rx, ry, ryaw), ranges, angle_min=ang_min, angle_inc=ang_inc, amcl_cov=amcl_cov)
 
+                if not is_user_cmd and self.static_gate is not None and jpeg is not None:
+                    cur_thumb, change = self.static_gate.inspect(jpeg)
+                    if change.get("skip") and self._last_vlm_parsed is not None:
+                        self._publish_status("idle", "Scene unchanged (static gate) — retaining Qwen3-VL analysis.")
+                        continue
+                else:
+                    cur_thumb = None
+
                 prompt = build_multimodal_prompt_context(
                     imu=imu,
                     geo=geo,
@@ -593,6 +656,9 @@ class Go2SomaVLMNode(Node):
                     self._publish_status("vlm_error", f"VLM call failed ({resp.error})")
                     time.sleep(2.0)
                     continue
+
+                if cur_thumb is not None and self.static_gate is not None:
+                    self.static_gate.accepted(cur_thumb)
 
                 parsed = dict(resp.parsed)
                 raw_objs = parsed.get("objects") or []
@@ -1172,14 +1238,17 @@ class Go2SomaVLMNode(Node):
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="VERI-SOMA ROS 2 Cognitive Agent Node (Small VLM + SLAM + IMU)")
+    p = argparse.ArgumentParser(description="VERI-SOMA ROS 2 Cognitive Agent Node (Qwen3-VL + SLAM + IMU)")
     p.add_argument("--mode", choices=("map", "navigate"), default="navigate", help="Operating mode: 'map' (Stage 1) or 'navigate' (Stage 2)")
-    p.add_argument("--backend", choices=("ollama", "openai", "mock"), default="ollama", help="Small VLM backend")
-    p.add_argument("--model", default="qwen2.5vl:3b", help="Small VLM name (default: qwen2.5vl:3b 3.0GB, or moondream / go2-soma-vlm)")
-    p.add_argument("--url", default="http://127.0.0.1:11434", help="Ollama or OpenAI-compatible server base URL")
+    p.add_argument("--backend", choices=("ollama", "llama_cpp", "openai", "mock"), default="ollama", help="Small VLM backend (llama_cpp uses onboard CUDA Qwen3-VL-2B Q8_0 + FP16 mmproj)")
+    p.add_argument("--model", default="qwen3-vl:2b", help="Small VLM name (default: qwen3-vl:2b, qwen3vl-2b for llama_cpp, or go2-soma-vlm)")
+    p.add_argument("--url", default="http://127.0.0.1:11434", help="Ollama, CUDA llama-server, or OpenAI-compatible server base URL")
     p.add_argument("--api-key", default="", help="Optional Bearer API key for remote OpenAI-compatible endpoint")
     p.add_argument("--timeout-sec", type=float, default=60.0, help="HTTP timeout in seconds")
-    p.add_argument("--max-image-width", type=int, default=392, help="28px-patch-aligned width for sharp Qwen2.5-VL ViT object recognition on Orin")
+    p.add_argument("--max-image-width", type=int, default=512, help="Image width aligned with Qwen3-VL 512 image-token budget on Orin NX")
+    p.add_argument("--qwen3-profile", default="scene_path", help="Qwen3-VL compact grounding profile for --backend llama_cpp (scene_path | door_label_four | array_four)")
+    p.add_argument("--static-gate", dest="static_gate", action="store_true", default=True, help="Skip redundant passive VLM inference when camera frame is unchanged")
+    p.add_argument("--no-static-gate", dest="static_gate", action="store_false", help="Disable static-scene visual gate")
     p.add_argument("--allow-large-model", action="store_true", help="Allow >4.5GB local Ollama models (only for >=32GB systems)")
     p.add_argument("--keyframe-dist", type=float, default=0.75, help="Min distance (m) between passive mapping VLM keyframes")
     p.add_argument("--keyframe-yaw-deg", type=float, default=25.0, help="Min rotation (deg) between passive mapping VLM keyframes")

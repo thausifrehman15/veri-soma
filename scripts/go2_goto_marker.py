@@ -38,7 +38,11 @@ import rclpy
 import yaml
 from builtin_interfaces.msg import Time as BuiltinTime
 from geometry_msgs.msg import PoseStamped, Twist
-from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
+try:
+    from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
+except ImportError:
+    BasicNavigator = None  # type: ignore[assignment]
+    TaskResult = None  # type: ignore[assignment]
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan

@@ -149,8 +149,8 @@ class IMUStabilityMonitor:
         # Require physical jolt/tilt + active gait so normal Teleop acceleration/turn ramps never false-trigger slip!
         physical_disturbance = (jerk > 3.2) or (tilt_deg >= 6.5) or (gyro_pr > 0.30)
         slip_lin = abs(cmd_speed - act_speed) if (cmd_speed > 0.18 and act_speed > 0.04 and physical_disturbance) else 0.0
-        # Uncommanded yaw skid (commanded straight, yet spinning fast with disturbance)
-        slip_yaw = abs(gz) if (abs(float(cmd_vel[2])) < 0.08 and abs(gz) > 0.55 and physical_disturbance) else 0.0
+        # Uncommanded yaw skid: only when actively walking straight (cmd_speed > 0.18, |cmd_yaw| < 0.08) so releasing turn joystick never false-triggers!
+        slip_yaw = abs(gz) if (cmd_speed > 0.18 and abs(float(cmd_vel[2])) < 0.08 and abs(gz) > 0.70 and physical_disturbance) else 0.0
 
         step_vec = np.array([roll, pitch, gx, gy, gz, ax, ay, az, slip_lin, slip_yaw], dtype=np.float32)
         self.history.append(step_vec)

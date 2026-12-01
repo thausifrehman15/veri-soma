@@ -129,6 +129,11 @@ class Go2SomaFuseTests(unittest.TestCase):
         st_ramp = mon.update((0.0, 0.0, 0.2), (0.0, 0.0, 0.35), (0.0, 0.0, 9.81), cmd_vel=(0.30, 0.0, 0.50), actual_vel=(0.10, 0.0, 0.15))
         self.assertFalse(st_ramp.slip_detected)
 
+        # Releasing turn joystick (cmd_vel=0 while yaw is still decelerating with minor jerk) must NOT false-trigger slippery_floor
+        for _ in range(4):
+            st_stop = mon.update((0.02, 0.01, 0.2), (0.35, 0.0, 0.65), (0.0, 0.0, 9.81), cmd_vel=(0.0, 0.0, 0.0), actual_vel=(0.0, 0.0, 0.65))
+        self.assertFalse(st_stop.slip_detected)
+
         # Sustained gait slip WITH physical disturbance (roll/pitch tilt >= 6.5 deg or jerk) -> true leg slip detected!
         for _ in range(3):
             st_slip = mon.update((math.radians(8.5), 0.0, 0.2), (0.35, 0.15, 0.05), (0.0, 0.0, 9.81), cmd_vel=(0.50, 0.0, 0.0), actual_vel=(0.08, 0.0, 0.0))
@@ -427,12 +432,83 @@ class Go2SomaFuseTests(unittest.TestCase):
             self.assertEqual(store.landmarks[0]["label"], "cabinet")
             self.assertEqual(store.landmarks[0]["observations"], 2)
 
-            # Collinear straight pathway segments merge & extend cleanly
-            store.upsert_pathway((0.3, 0.0), (4.5, 0.0), yaw_rad=0.0, length_m=4.2, width_m=2.0)
-            store.upsert_pathway((2.0, 0.05), (6.8, 0.05), yaw_rad=0.02, length_m=4.8, width_m=2.0)
+            # Collinear straight pathway segments along a long 18m corridor merge & extend cleanly into 1 pathway
+            store.upsert_pathway((0.3, 0.0), (6.5, 0.0), yaw_rad=0.0, length_m=6.2, width_m=2.0)
+            store.upsert_pathway((5.0, 0.2), (11.2, 0.25), yaw_rad=0.05, length_m=6.2, width_m=2.0)
+            store.upsert_pathway((10.5, 0.3), (17.0, 0.4), yaw_rad=0.04, length_m=6.5, width_m=2.0)
             self.assertEqual(len(store.pathways), 1)
-            self.assertGreaterEqual(store.pathways[0]["length_m"], 6.4)
+            self.assertGreaterEqual(store.pathways[0]["length_m"], 16.0)
             self.assertIsNotNone(store.find_goal("go to corridor pathway"))
+
+            # LiDAR-verified doors pin immediately (req_obs=1) even when min_confirm_observations=2, and track open<->closed
+            d_open = store.upsert_landmark("door", (3.0, 1.0), (1.0, 1.0), state="open", confidence=0.88)
+            self.assertFalse(d_open.get("pending_confirmation", False))
+            self.assertEqual(d_open["state"], "open")
+            d_closed = store.upsert_landmark("door", (4.2, 1.1), (1.0, 1.0), state="closed", confidence=0.88)
+            self.assertEqual(d_closed["id"], d_open["id"])
+            self.assertEqual(d_closed["state"], "closed")
+            self.assertEqual(d_closed["state_change"], "open->closed")
+
+    def test_static_vs_temporary_persistence_and_object_boxes(self):
+        import time
+        from vlm.semantic_map import SemanticMapStore, classify_object_persistence
+
+        self.assertEqual(classify_object_persistence("table"), "static")
+        self.assertEqual(classify_object_persistence("door"), "static")
+        self.assertEqual(classify_object_persistence("chair"), "temporary")
+        self.assertEqual(classify_object_persistence("person"), "dynamic")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sem_yaml = Path(tmp) / "sem.yaml"
+            store = SemanticMapStore(semantic_yaml_path=sem_yaml, temp_ttl_sec=60.0)
+            tbl = store.upsert_landmark("table", (2.0, 0.5), (0.0, 0.0))
+            door = store.upsert_landmark("door", (4.0, 0.0), (0.0, 0.0), state="closed")
+            chair = store.upsert_landmark("chair", (1.8, -0.6), (0.0, 0.0))
+            self.assertEqual(tbl["persistence"], "static")
+            self.assertEqual(door["persistence"], "static")
+            self.assertEqual(chair["persistence"], "temporary")
+            store.save()
+
+            raw_yaml = yaml.safe_load(sem_yaml.read_text(encoding="utf-8"))
+            self.assertEqual(len(raw_yaml["landmarks"]), 2)
+            self.assertEqual(len(raw_yaml["temporary_landmarks"]), 1)
+
+            # After TTL expires, temporary chair is pruned while constant table & door remain
+            expired_ids = store.prune_expired_temporary(now_unix=time.time() + 120.0)
+            self.assertEqual(expired_ids, [chair["id"]])
+            remaining_labels = sorted(x["label"] for x in store.landmarks)
+            self.assertEqual(remaining_labels, ["door", "table"])
+
+        try:
+            import cv2
+            from ros2_rviz.go2_vlm_node import build_3d_bbox_wireframe_points, render_soma_hud_bgr
+            from vlm.sensor_context import GeoStatus, IMUStatus
+        except ImportError:
+            self.skipTest("ROS 2 Humble Python environment not sourced")
+
+        # 3D wireframe bounding box has exactly 12 edges = 24 vertices
+        pts = build_3d_bbox_wireframe_points(1.0, 2.0, 0.4, 1.1, 0.7, 0.75)
+        self.assertEqual(len(pts), 24)
+
+        # 2D HUD draws boxes for table/chair/door, and does NOT draw boxes for people
+        bgr = np.zeros((360, 640, 3), dtype=np.uint8)
+        ok, buf = cv2.imencode(".jpg", bgr)
+        self.assertTrue(ok)
+        imu_ok = IMUStatus()
+        geo_ok = GeoStatus(frame="map", sectors_m={"front": 2.5})
+        hud_empty = render_soma_hud_bgr(buf.tobytes(), imu_ok, geo_ok, None, {"scene_summary": "x", "objects": []}, 100.0, "m", False)
+        hud_person = render_soma_hud_bgr(
+            buf.tobytes(), imu_ok, geo_ok, None,
+            {"scene_summary": "x", "objects": [{"label": "person", "x_norm": 0.5, "approx_dist_m": 1.8, "bbox_1000": [300, 200, 700, 800]}]},
+            100.0, "m", False,
+        )
+        hud_table = render_soma_hud_bgr(
+            buf.tobytes(), imu_ok, geo_ok, None,
+            {"scene_summary": "x", "objects": [{"label": "table", "x_norm": 0.5, "approx_dist_m": 1.8}]},
+            100.0, "m", False,
+        )
+        self.assertTrue(np.array_equal(hud_empty, hud_person))
+        self.assertFalse(np.array_equal(hud_empty, hud_table))
 
 
 if __name__ == "__main__":

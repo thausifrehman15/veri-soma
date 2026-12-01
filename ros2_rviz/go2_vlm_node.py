@@ -42,7 +42,7 @@ try:
 except ImportError:
     CognitiveDecision = Any  # type: ignore[assignment,misc]
     SomaCognitiveEngine = None  # type: ignore[assignment]
-from vlm.semantic_map import SemanticMapStore, classify_object_category
+from vlm.semantic_map import SemanticMapStore, classify_object_category, classify_object_persistence
 from vlm.sensor_context import (
     GeoStatus,
     GeometricUncertaintyMonitor,
@@ -59,6 +59,96 @@ from vlm.sensor_context import (
 )
 from vlm.vlm_client import VLMConfig, create_vlm_client
 from live_vlm.go2_vlm_stability import StaticInferenceGate
+
+
+def _draw_dashed_rect(img: np.ndarray, p1: Tuple[int, int], p2: Tuple[int, int], color: Tuple[int, int, int], thickness: int = 2, dash: int = 8) -> None:
+    """Draw a dashed 2D rectangle (used to visually distinguish temporary movable chairs from constant furniture)."""
+    x1, y1 = p1
+    x2, y2 = p2
+    for x in range(x1, x2, dash * 2):
+        cv2.line(img, (x, y1), (min(x + dash, x2), y1), color, thickness, cv2.LINE_AA)
+        cv2.line(img, (x, y2), (min(x + dash, x2), y2), color, thickness, cv2.LINE_AA)
+    for y in range(y1, y2, dash * 2):
+        cv2.line(img, (x1, y), (x1, min(y + dash, y2)), color, thickness, cv2.LINE_AA)
+        cv2.line(img, (x2, y), (x2, min(y + dash, y2)), color, thickness, cv2.LINE_AA)
+
+
+def _estimate_2d_object_box(obj: Dict[str, Any], cat: str, w: int, h: int) -> Tuple[int, int, int, int]:
+    """Return pixel (x1, y1, x2, y2) from grounded bbox_1000 or perspective estimate from (x_norm, approx_dist_m)."""
+    bbox = obj.get("bbox_1000")
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        x1 = int(max(2, min(w - 6, round(float(bbox[0]) / 1000.0 * w))))
+        y1 = int(max(56, min(h - 44, round(float(bbox[1]) / 1000.0 * h))))
+        x2 = int(max(x1 + 8, min(w - 2, round(float(bbox[2]) / 1000.0 * w))))
+        y2 = int(max(y1 + 8, min(h - 40, round(float(bbox[3]) / 1000.0 * h))))
+        return x1, y1, x2, y2
+
+    xc = int(max(24, min(w - 24, float(obj.get("x_norm", 0.5) or 0.5) * w)))
+    dist = max(0.7, min(4.5, float(obj.get("approx_dist_m", 2.0) or 2.0)))
+    scale = 1.8 / dist
+    if cat == "door":
+        bw, bh, cy = int(w * 0.17 * scale), int(h * 0.44 * scale), int(h * 0.46)
+    elif cat == "surface":
+        bw, bh, cy = int(w * 0.24 * scale), int(h * 0.24 * scale), int(h * 0.56)
+    elif cat == "display":
+        bw, bh, cy = int(w * 0.20 * scale), int(h * 0.20 * scale), int(h * 0.42)
+    else:  # seating (chair) / other
+        bw, bh, cy = int(w * 0.16 * scale), int(h * 0.28 * scale), int(h * 0.58)
+    bw = max(44, min(int(w * 0.45), bw))
+    bh = max(40, min(int(h * 0.62), bh))
+    x1 = max(2, min(w - bw - 2, xc - bw // 2))
+    y1 = max(56, min(h - bh - 40, cy - bh // 2))
+    return x1, y1, min(w - 2, x1 + bw), min(h - 40, y1 + bh)
+
+
+def build_3d_bbox_wireframe_points(
+    cx: float, cy: float, cz: float, sx: float, sy: float, sz: float
+) -> List[Point]:
+    """Return the 24 vertices (12 edges) of an axis-aligned 3D bounding box for RViz/Foxglove Marker.LINE_LIST."""
+    hx, hy, hz = 0.5 * sx, 0.5 * sy, 0.5 * sz
+    c = [
+        Point(x=cx - hx, y=cy - hy, z=cz - hz),
+        Point(x=cx + hx, y=cy - hy, z=cz - hz),
+        Point(x=cx + hx, y=cy + hy, z=cz - hz),
+        Point(x=cx - hx, y=cy + hy, z=cz - hz),
+        Point(x=cx - hx, y=cy - hy, z=cz + hz),
+        Point(x=cx + hx, y=cy - hy, z=cz + hz),
+        Point(x=cx + hx, y=cy + hy, z=cz + hz),
+        Point(x=cx - hx, y=cy + hy, z=cz + hz),
+    ]
+    edges = (
+        (0, 1), (1, 2), (2, 3), (3, 0),  # bottom face
+        (4, 5), (5, 6), (6, 7), (7, 4),  # top face
+        (0, 4), (1, 5), (2, 6), (3, 7),  # vertical pillars
+    )
+    pts: List[Point] = []
+    for a, b in edges:
+        pts.append(c[a])
+        pts.append(c[b])
+    return pts
+
+
+def get_object_3d_box_spec(
+    label: str, cat: str, state: str, persistence: str
+) -> Tuple[float, float, float, float, Tuple[float, float, float], float, float]:
+    """Return (sx, sy, sz, cz, rgb, fill_alpha, line_width) for 3D map bounding boxes."""
+    l = (label or "").strip().lower()
+    if cat == "door":
+        rgb = (0.15, 0.95, 0.40) if state == "open" else (1.0, 0.48, 0.14)
+        return 0.16, 0.90, 1.95, 0.975, rgb, 0.26, 0.032
+    if persistence == "temporary":
+        if "chair" in l or "stool" in l:
+            return 0.55, 0.55, 0.82, 0.41, (1.0, 0.82, 0.18), 0.16, 0.022
+        return 0.38, 0.38, 0.55, 0.275, (1.0, 0.82, 0.18), 0.16, 0.020
+    if cat == "display":
+        return 0.12, 0.90, 0.55, 1.05, (0.78, 0.42, 1.0), 0.28, 0.028
+    if "sofa" in l or "couch" in l:
+        return 1.50, 0.80, 0.80, 0.40, (0.15, 0.92, 0.75), 0.28, 0.032
+    if "cabinet" in l or "shelf" in l:
+        return 0.75, 0.48, 1.15, 0.575, (0.35, 0.65, 1.0), 0.28, 0.030
+    if cat == "surface":  # table, desk, counter (constant)
+        return 1.10, 0.70, 0.75, 0.375, (0.15, 0.85, 1.0), 0.28, 0.032
+    return 0.42, 0.42, 0.48, 0.24, (0.25, 0.88, 0.78), 0.24, 0.026
 
 
 def render_soma_hud_bgr(
@@ -125,34 +215,36 @@ def render_soma_hud_bgr(
                 active = path_mask > 0
                 vis[active] = cv2.addWeighted(vis, 0.68, cyan_layer, 0.32, 0)[active]
 
-        # Draw detected Qwen3-VL objects (2D bounding boxes when grounded, x_norm reticle fallback)
+        # Draw bounding boxes around detected objects (tables, doors, chairs, etc.) — skip people!
         cy_mid = int(h * 0.52)
         for obj in (vlm_parsed.get("objects") or [])[:8]:
-            xc = int(max(24, min(w - 24, float(obj.get("x_norm", 0.5)) * w)))
             raw_lbl = str(obj.get("label", "obj"))
             st = str(obj.get("state", "") or "").strip().lower()
             cat = classify_object_category(raw_lbl)
-            st_tag = f"[{st.upper()}]" if st and st != "none" else ""
             if cat == "person":
-                col = (235, 90, 255)
-            elif cat == "door":
-                col = (94, 197, 34) if st == "open" else (68, 68, 239)
+                continue
+            pers = classify_object_persistence(raw_lbl)
+            st_tag = f"[{st.upper()}]" if st and st != "none" else ("[TEMP]" if pers == "temporary" else "")
+            if cat == "door":
+                col = (94, 197, 34) if st == "open" else (45, 145, 255)
+            elif pers == "temporary":
+                col = (45, 210, 255)  # Amber-yellow for temporary chairs/movable items
             elif cat == "display":
                 col = (255, 140, 200)
+            elif cat == "surface":
+                col = (255, 215, 40)  # Cyan for constant tables/desks
             else:
-                col = (245, 215, 60)
+                col = (180, 235, 80)
             lbl = f"{raw_lbl}{st_tag} (~{float(obj.get('approx_dist_m', 0) or 0):.1f}m)"
-            bbox = obj.get("bbox_1000")
-            if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-                x1 = int(max(2, min(w - 3, round(float(bbox[0]) / 1000.0 * w))))
-                y1 = int(max(56, min(h - 42, round(float(bbox[1]) / 1000.0 * h))))
-                x2 = int(max(x1 + 4, min(w - 2, round(float(bbox[2]) / 1000.0 * w))))
-                y2 = int(max(y1 + 4, min(h - 40, round(float(bbox[3]) / 1000.0 * h))))
-                cv2.rectangle(vis, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
-                cv2.putText(vis, lbl, (x1, max(68, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.43, col, 1, cv2.LINE_AA)
+            x1, y1, x2, y2 = _estimate_2d_object_box(obj, cat, w, h)
+            if pers == "temporary":
+                _draw_dashed_rect(vis, (x1, y1), (x2, y2), col, thickness=2, dash=8)
             else:
-                cv2.circle(vis, (xc, cy_mid), 10, col, 2, cv2.LINE_AA)
-                cv2.putText(vis, lbl, (max(6, xc - 50), cy_mid - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.43, col, 1, cv2.LINE_AA)
+                cv2.rectangle(vis, (x1, y1), (x2, y2), col, 2, cv2.LINE_AA)
+            (tw, th), _ = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+            ty = max(68, y1 - 4)
+            cv2.rectangle(vis, (x1, ty - th - 4), (min(w - 2, x1 + tw + 6), ty + 2), (18, 24, 36), -1)
+            cv2.putText(vis, lbl, (x1 + 3, ty - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.42, col, 1, cv2.LINE_AA)
 
         for hz in (vlm_parsed.get("hazards") or [])[:4]:
             xc = int(max(24, min(w - 24, float(hz.get("x_norm", 0.5)) * w)))
@@ -194,7 +286,11 @@ class Go2SomaVLMNode(Node):
             stations_yaml_path=st_yaml,
             map_yaml_path=map_yaml,
             min_confirm_observations=args.min_confirm_obs,
+            temp_ttl_sec=args.temp_ttl_sec,
         )
+        self._published_lm_ids: set = set()
+        self._published_person_ids: set = set()
+        self._vlm_call_count: int = 0
         self.imu_mon = IMUStabilityMonitor()
         self.geo_mon = GeometricUncertaintyMonitor()
         self.kf_gate = IMUKeyframeGate(
@@ -680,7 +776,8 @@ class Go2SomaVLMNode(Node):
                     if len(self._latencies_ms) > 50:
                         self._latencies_ms = self._latencies_ms[-50:]
                     avg_lat_ms = float(np.mean(self._latencies_ms))
-                    call_num = len(self._latencies_ms)
+                    self._vlm_call_count += 1
+                    call_num = self._vlm_call_count
                     self._last_vlm_mono = now_m
                     self._last_vlm_xy = (rx, ry)
 
@@ -748,7 +845,11 @@ class Go2SomaVLMNode(Node):
                             projected_objs.append({
                                 "label": lbl,
                                 "category": cat,
+                                "persistence": classify_object_persistence(lbl),
                                 "state": obj_state,
+                                "x_norm": x_n,
+                                "approx_dist_m": dm,
+                                "bbox_1000": obj.get("bbox_1000"),
                                 "map_xy": [mx, my],
                                 "dist_m": dm,
                                 "source": dsrc,
@@ -1013,13 +1114,25 @@ class Go2SomaVLMNode(Node):
             badge.text = f"SOMA [{dec.action}] R={dec.risk_prob:.2f} D={dec.disagreement:.2f}"
         arr.markers.append(badge)
 
-        # 2. Mapped Office Landmarks (Color-coded: Doors open=green/closed=amber, Seating=teal, Surfaces=cyan, TV/Boards=purple)
-        for lm in self.sem_map.landmarks:
-            lid = int(lm["id"])
-            px, py = float(lm["position_xy"][0]), float(lm["position_xy"][1])
-            cat = str(lm.get("category") or classify_object_category(str(lm.get("label", ""))))
-            st = str(lm.get("state", "") or "")
+        # 2. Mapped Office Landmarks with 3D Bounding Boxes (Constant: tables/doors/desks; Temporary: chairs w/ TTL expiry; NO boxes for people!)
+        with self._lock:
+            self.sem_map.prune_expired_temporary()
+            active_lms = list(self.sem_map.landmarks)
 
+        active_ids = set()
+        for lm in active_lms:
+            lid = int(lm["id"])
+            lbl = str(lm.get("label", "object"))
+            cat = str(lm.get("category") or classify_object_category(lbl))
+            if cat == "person":
+                continue
+            active_ids.add(lid)
+            px, py = float(lm["position_xy"][0]), float(lm["position_xy"][1])
+            st = str(lm.get("state", "") or "")
+            pers = str(lm.get("persistence") or classify_object_persistence(lbl))
+            sx, sy, sz, cz, (cr, cg, cb), fill_a, line_w = get_object_3d_box_spec(lbl, cat, st, pers)
+
+            # 2a. Translucent filled bounding volume so underlying SLAM walls/LiDAR stay visible
             cube = Marker()
             cube.header.stamp = now
             cube.header.frame_id = m_frame
@@ -1029,33 +1142,27 @@ class Go2SomaVLMNode(Node):
             cube.action = Marker.ADD
             cube.pose.position.x = px
             cube.pose.position.y = py
+            cube.pose.position.z = cz
             cube.pose.orientation.w = 1.0
-
-            if cat == "door":
-                cube.pose.position.z = 0.55
-                cube.scale.x, cube.scale.y, cube.scale.z = 0.14, 0.70, 1.10
-                if st == "open":
-                    cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.15, 0.95, 0.40, 0.85
-                else:
-                    cube.color.r, cube.color.g, cube.color.b, cube.color.a = 1.0, 0.62, 0.15, 0.88
-            elif cat == "display":
-                cube.pose.position.z = 0.70
-                cube.scale.x, cube.scale.y, cube.scale.z = 0.10, 0.55, 0.36
-                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.78, 0.42, 1.0, 0.92
-            elif cat == "surface":
-                cube.pose.position.z = 0.25
-                cube.scale.x, cube.scale.y, cube.scale.z = 0.48, 0.36, 0.32
-                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.18, 0.80, 0.98, 0.88
-            elif cat == "seating":
-                cube.pose.position.z = 0.22
-                cube.scale.x, cube.scale.y, cube.scale.z = 0.34, 0.34, 0.34
-                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.15, 0.90, 0.72, 0.90
-            else:
-                cube.pose.position.z = 0.24
-                cube.scale.x = cube.scale.y = cube.scale.z = 0.24
-                cube.color.r, cube.color.g, cube.color.b, cube.color.a = 0.95, 0.85, 0.30, 0.90
+            cube.scale.x, cube.scale.y, cube.scale.z = sx, sy, sz
+            cube.color.r, cube.color.g, cube.color.b, cube.color.a = cr, cg, cb, fill_a
             arr.markers.append(cube)
 
+            # 2b. Crisp 12-edge 3D wireframe bounding box around the object
+            wire = Marker()
+            wire.header.stamp = now
+            wire.header.frame_id = m_frame
+            wire.ns = "vlm_landmark_box"
+            wire.id = lid * 10 + 3
+            wire.type = Marker.LINE_LIST
+            wire.action = Marker.ADD
+            wire.pose.orientation.w = 1.0
+            wire.scale.x = line_w
+            wire.color.r, wire.color.g, wire.color.b, wire.color.a = cr, cg, cb, (0.95 if pers == "static" else 0.85)
+            wire.points = build_3d_bbox_wireframe_points(px, py, cz, sx, sy, sz)
+            arr.markers.append(wire)
+
+            # 2c. Floating object label above the box top
             txt = Marker()
             txt.header.stamp = now
             txt.header.frame_id = m_frame
@@ -1065,21 +1172,40 @@ class Go2SomaVLMNode(Node):
             txt.action = Marker.ADD
             txt.pose.position.x = px
             txt.pose.position.y = py
-            txt.pose.position.z = 1.25 if cat == "door" else (1.02 if cat == "display" else 0.56)
+            txt.pose.position.z = cz + 0.5 * sz + 0.18
             txt.pose.orientation.w = 1.0
             txt.scale.z = 0.16
-            txt.color.r, txt.color.g, txt.color.b, txt.color.a = 0.98, 0.99, 1.0, 1.0
-            st_str = f" [{st.upper()}]" if st else ""
-            txt.text = f"{lm['label']}{st_str} ({px:+.1f},{py:+.1f})"
+            if pers == "temporary":
+                txt.color.r, txt.color.g, txt.color.b, txt.color.a = 1.0, 0.90, 0.45, 1.0
+            else:
+                txt.color.r, txt.color.g, txt.color.b, txt.color.a = 0.98, 0.99, 1.0, 1.0
+            st_str = f" [{st.upper()}]" if st else (" [TEMP]" if pers == "temporary" else "")
+            txt.text = f"{lbl}{st_str} ({px:+.1f},{py:+.1f})"
             arr.markers.append(txt)
 
-        # 3. Tracked People (Magenta upright cylinder + position/state tag)
+        # Remove expired temporary chair boxes cleanly from Foxglove/RViz
+        stale_ids = self._published_lm_ids - active_ids
+        for sid in stale_ids:
+            for ns_name, offset in (("vlm_landmark", 1), ("vlm_landmark_label", 2), ("vlm_landmark_box", 3)):
+                dm = Marker()
+                dm.header.stamp = now
+                dm.header.frame_id = m_frame
+                dm.ns = ns_name
+                dm.id = sid * 10 + offset
+                dm.action = Marker.DELETE
+                arr.markers.append(dm)
+        self._published_lm_ids = active_ids
+
+        # 3. Dynamic People Markers (NO bounding boxes — upright magenta pin marker only, auto-expiring after 25s)
         now_u = time.time()
-        for p in self.sem_map.people:
-            if (now_u - float(p.get("last_seen_unix", now_u))) > 120.0:
+        active_person_ids = set()
+        for p in list(self.sem_map.people):
+            if (now_u - float(p.get("last_seen_unix", now_u))) > 25.0:
                 continue
             pid = int(p["id"])
+            active_person_ids.add(pid)
             px, py = float(p["position_xy"][0]), float(p["position_xy"][1])
+
             body = Marker()
             body.header.stamp = now
             body.header.frame_id = m_frame
@@ -1091,9 +1217,9 @@ class Go2SomaVLMNode(Node):
             body.pose.position.y = py
             body.pose.position.z = 0.55
             body.pose.orientation.w = 1.0
-            body.scale.x = body.scale.y = 0.36
+            body.scale.x = body.scale.y = 0.34
             body.scale.z = 1.10
-            body.color.r, body.color.g, body.color.b, body.color.a = 0.95, 0.30, 0.88, 0.85
+            body.color.r, body.color.g, body.color.b, body.color.a = 0.95, 0.28, 0.88, 0.82
             arr.markers.append(body)
 
             ptxt = Marker()
@@ -1105,12 +1231,23 @@ class Go2SomaVLMNode(Node):
             ptxt.action = Marker.ADD
             ptxt.pose.position.x = px
             ptxt.pose.position.y = py
-            ptxt.pose.position.z = 1.28
+            ptxt.pose.position.z = 1.30
             ptxt.pose.orientation.w = 1.0
-            ptxt.scale.z = 0.17
+            ptxt.scale.z = 0.16
             ptxt.color.r, ptxt.color.g, ptxt.color.b, ptxt.color.a = 1.0, 0.72, 0.98, 1.0
             ptxt.text = f"PERSON [{p.get('state', 'standing')}] ({px:+.1f},{py:+.1f})"
             arr.markers.append(ptxt)
+
+        for stale_pid in self._published_person_ids - active_person_ids:
+            for ns_name, offset in (("soma_person", 1), ("soma_person_label", 2)):
+                dm = Marker()
+                dm.header.stamp = now
+                dm.header.frame_id = m_frame
+                dm.ns = ns_name
+                dm.id = stale_pid * 10 + offset
+                dm.action = Marker.DELETE
+                arr.markers.append(dm)
+        self._published_person_ids = active_person_ids
 
         # 4. Auto-Inferred Office Room Zones (Lounge, Meeting Room, Workstation)
         for rz in self.sem_map.room_zones:
@@ -1134,6 +1271,8 @@ class Go2SomaVLMNode(Node):
 
         # 4b. Straight Office Pathways (LiDAR-verified corridor centerlines + direction arrow + length tag)
         for pw in list(self.sem_map.pathways):
+            if int(pw.get("observations", 1)) < 2 and float(pw.get("length_m", 0.0)) < 3.5:
+                continue
             pwid = int(pw["id"])
             sx, sy = float(pw["start_xy"][0]), float(pw["start_xy"][1])
             ex, ey = float(pw["end_xy"][0]), float(pw["end_xy"][1])
@@ -1240,9 +1379,9 @@ class Go2SomaVLMNode(Node):
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="VERI-SOMA ROS 2 Cognitive Agent Node (Qwen3-VL + SLAM + IMU)")
     p.add_argument("--mode", choices=("map", "navigate"), default="navigate", help="Operating mode: 'map' (Stage 1) or 'navigate' (Stage 2)")
-    p.add_argument("--backend", choices=("ollama", "llama_cpp", "openai", "mock"), default="ollama", help="Small VLM backend (llama_cpp uses onboard CUDA Qwen3-VL-2B Q8_0 + FP16 mmproj)")
-    p.add_argument("--model", default="qwen3-vl:2b", help="Small VLM name (default: qwen3-vl:2b, qwen3vl-2b for llama_cpp, or go2-soma-vlm)")
-    p.add_argument("--url", default="http://127.0.0.1:11434", help="Ollama, CUDA llama-server, or OpenAI-compatible server base URL")
+    p.add_argument("--backend", choices=("llama_cpp", "ollama", "openai", "mock"), default="llama_cpp", help="Small VLM backend (default: llama_cpp using Shiqi's onboard CUDA Qwen3-VL-2B Q8_0 + FP16 mmproj)")
+    p.add_argument("--model", default="qwen3vl-2b", help="Small VLM name (default: qwen3vl-2b for CUDA llama_cpp, or qwen3-vl:2b for Ollama)")
+    p.add_argument("--url", default="http://127.0.0.1:18080", help="CUDA llama-server (default :18080), Ollama (:11434), or OpenAI-compatible server base URL")
     p.add_argument("--api-key", default="", help="Optional Bearer API key for remote OpenAI-compatible endpoint")
     p.add_argument("--timeout-sec", type=float, default=60.0, help="HTTP timeout in seconds")
     p.add_argument("--max-image-width", type=int, default=512, help="Image width aligned with Qwen3-VL 512 image-token budget on Orin NX")
@@ -1254,6 +1393,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--keyframe-yaw-deg", type=float, default=25.0, help="Min rotation (deg) between passive mapping VLM keyframes")
     p.add_argument("--periodic-sec", type=float, default=0.0, help="Stationary scene refresh interval in 'map' mode (0=motion-only, prevents stationary wall spam)")
     p.add_argument("--min-confirm-obs", type=int, default=2, help="Min consistent VLM+LiDAR observations before pinning a static landmark")
+    p.add_argument("--temp-ttl-sec", type=float, default=120.0, help="Seconds before temporary movable objects (chairs) expire from the map")
     p.add_argument("--reset-map", action="store_true", help="Clear existing semantic_map.yaml on startup for a fresh SLAM session")
     p.add_argument("--map-yaml", default="maps/room.yaml", help="Saved occupancy map YAML for wall-safe approach goals")
     p.add_argument("--semantic-yaml", default="maps/semantic_map.yaml", help="Persistent semantic + hazard map YAML")

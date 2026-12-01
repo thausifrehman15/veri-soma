@@ -46,9 +46,9 @@ slam_toolbox:
     loop_match_minimum_response_coarse: 0.35
     loop_match_minimum_response_fine: 0.45
 
-    correlation_search_space_dimension: 0.35
+    correlation_search_space_dimension: 0.5
     correlation_search_space_resolution: 0.01
-    correlation_search_space_smear_deviation: 0.05
+    correlation_search_space_smear_deviation: 0.1
 
     loop_search_space_dimension: 12.0
     loop_search_space_resolution: 0.05
@@ -58,8 +58,8 @@ slam_toolbox:
     distance_variance_penalty: 0.4
     angle_variance_penalty: 3.0
     fine_search_angle_offset: 0.00349
-    coarse_search_angle_offset: 0.1745
-    coarse_angle_resolution: 0.01745
+    coarse_search_angle_offset: 0.349
+    coarse_angle_resolution: 0.0349
     minimum_angle_penalty: 0.9
     minimum_distance_penalty: 0.5
     use_response_expansion: true

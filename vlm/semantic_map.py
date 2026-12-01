@@ -15,10 +15,21 @@ from scripts.go2_goto_marker import resolve_safe_station_goal
 
 PERSON_LABELS = {"person", "people", "human", "pedestrian", "man", "woman", "worker"}
 DOOR_LABELS = {"door", "doorway", "glass_door", "office_door", "exit_door"}
+TEMPORARY_LABELS = {"chair", "stool", "armchair", "trash_bin", "plant"}
 
 
 def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def classify_object_persistence(label: str) -> str:
+    """Classify map persistence: 'static' (constant tables/doors), 'temporary' (movable chairs), or 'dynamic' (people)."""
+    l = (label or "").strip().lower()
+    if l in PERSON_LABELS or "person" in l or "human" in l:
+        return "dynamic"
+    if l in TEMPORARY_LABELS or any(k in l for k in ("chair", "stool", "trash", "bin")):
+        return "temporary"
+    return "static"
 
 
 def classify_object_category(label: str) -> str:
@@ -47,6 +58,7 @@ class SemanticMapStore:
         merge_radius_m: float = 1.25,
         standoff_m: float = 0.65,
         min_confirm_observations: int = 1,
+        temp_ttl_sec: float = 120.0,
     ) -> None:
         self.semantic_yaml_path = Path(semantic_yaml_path) if semantic_yaml_path else None
         self.stations_yaml_path = Path(stations_yaml_path) if stations_yaml_path else None
@@ -54,6 +66,7 @@ class SemanticMapStore:
         self.merge_radius_m = float(merge_radius_m)
         self.standoff_m = float(standoff_m)
         self.min_confirm_observations = max(1, int(min_confirm_observations))
+        self.temp_ttl_sec = max(1.0, float(temp_ttl_sec))
         self.landmarks: List[Dict[str, Any]] = []
         self.pathways: List[Dict[str, Any]] = []
         self.people: List[Dict[str, Any]] = []
@@ -70,7 +83,20 @@ class SemanticMapStore:
         if not self.semantic_yaml_path or not self.semantic_yaml_path.exists():
             return
         data = yaml.safe_load(self.semantic_yaml_path.read_text(encoding="utf-8")) or {}
-        self.landmarks = list(data.get("landmarks") or [])
+        now_u = time.time()
+        loaded: List[Dict[str, Any]] = []
+        for lm in list(data.get("landmarks") or []):
+            entry = dict(lm)
+            entry.setdefault("persistence", classify_object_persistence(str(entry.get("label", ""))))
+            entry.setdefault("last_seen_unix", round(now_u, 2))
+            loaded.append(entry)
+        for lm in list(data.get("temporary_landmarks") or []):
+            entry = dict(lm)
+            entry["persistence"] = "temporary"
+            last_u = float(entry.get("last_seen_unix", 0.0) or 0.0)
+            if (now_u - last_u) <= self.temp_ttl_sec:
+                loaded.append(entry)
+        self.landmarks = loaded
         self.pathways = list(data.get("pathways") or [])
         self.people = list(data.get("people") or [])
         self.room_zones = list(data.get("room_zones") or [])
@@ -84,17 +110,43 @@ class SemanticMapStore:
         if self.hazard_zones:
             self._next_hz_id = max(int(x.get("id", 0)) for x in self.hazard_zones) + 1
 
+    def prune_expired_temporary(self, now_unix: Optional[float] = None) -> List[int]:
+        """Expire temporary movable landmarks (e.g. chairs) not re-observed within temp_ttl_sec."""
+        now_u = time.time() if now_unix is None else float(now_unix)
+        kept: List[Dict[str, Any]] = []
+        expired_ids: List[int] = []
+        for lm in self.landmarks:
+            pers = str(lm.get("persistence") or classify_object_persistence(str(lm.get("label", ""))))
+            if pers == "temporary":
+                last_u = float(lm.get("last_seen_unix", now_u) or now_u)
+                if (now_u - last_u) > self.temp_ttl_sec:
+                    expired_ids.append(int(lm.get("id", 0)))
+                    continue
+            kept.append(lm)
+        self.landmarks = kept
+        return expired_ids
+
     def save(self) -> None:
         if not self.semantic_yaml_path:
             return
+        self.prune_expired_temporary()
         self.refresh_room_zones()
         self.semantic_yaml_path.parent.mkdir(parents=True, exist_ok=True)
+        static_lms = [
+            x for x in self.landmarks
+            if str(x.get("persistence") or classify_object_persistence(str(x.get("label", "")))) != "temporary"
+        ]
+        temp_lms = [
+            x for x in self.landmarks
+            if str(x.get("persistence") or classify_object_persistence(str(x.get("label", "")))) == "temporary"
+        ]
         payload = {
             "frame_id": "map",
             "updated_iso": _now_iso(),
             "summary": {
-                "num_landmarks": len(self.landmarks),
-                "num_doors": sum(1 for x in self.landmarks if x.get("category") == "door"),
+                "num_landmarks": len(static_lms),
+                "num_temporary_landmarks": len(temp_lms),
+                "num_doors": sum(1 for x in static_lms if x.get("category") == "door"),
                 "num_pathways": len(self.pathways),
                 "num_people": len(self.people),
                 "num_room_zones": len(self.room_zones),
@@ -102,7 +154,8 @@ class SemanticMapStore:
             },
             "pathways": self.pathways,
             "room_zones": self.room_zones,
-            "landmarks": self.landmarks,
+            "landmarks": static_lms,
+            "temporary_landmarks": temp_lms,
             "people": self.people,
             "hazard_zones": self.hazard_zones,
         }
@@ -123,6 +176,8 @@ class SemanticMapStore:
         if cat == "person":
             return self.upsert_person(obj_xy=obj_xy, state=state or "standing", confidence=confidence, notes=notes)
 
+        persistence = classify_object_persistence(norm_label)
+        now_u = round(time.time(), 2)
         ox, oy = float(obj_xy[0]), float(obj_xy[1])
         norm_state = (state or "").strip().lower()
         # Keep state strictly for doors (open/closed) and displays (on/off); ignore standing/sitting leaked onto furniture
@@ -136,11 +191,12 @@ class SemanticMapStore:
         raw_gx, raw_gy, raw_yaw = compute_station_approach_pose((ox, oy), robot_xy, standoff_meters=self.standoff_m)
         gx, gy, gyaw, _ = resolve_safe_station_goal(raw_gx, raw_gy, raw_yaw, self.map_yaml_path)
 
+        eff_merge_r = max(self.merge_radius_m, 1.65) if cat == "door" else self.merge_radius_m
         for lm in self.landmarks:
             if str(lm.get("label", "")).lower() != norm_label:
                 continue
             px, py = float(lm["position_xy"][0]), float(lm["position_xy"][1])
-            if math.hypot(ox - px, oy - py) <= self.merge_radius_m:
+            if math.hypot(ox - px, oy - py) <= eff_merge_r:
                 alpha = 0.30
                 nx = px * (1.0 - alpha) + ox * alpha
                 ny = py * (1.0 - alpha) + oy * alpha
@@ -159,15 +215,18 @@ class SemanticMapStore:
                 lm["confidence"] = round(min(0.99, max(float(lm.get("confidence", 0.5)), float(confidence))), 3)
                 if notes:
                     lm["notes"] = notes
+                lm["persistence"] = persistence
+                lm["last_seen_unix"] = now_u
                 lm["last_seen_iso"] = _now_iso()
                 return lm
 
-        # Multi-frame confirmation buffer: prevents 1-shot VLM hallucinations from polluting the map
-        if self.min_confirm_observations > 1:
+        # Multi-frame confirmation buffer for furniture; LiDAR-verified doors pin immediately so open/closed doors aren't missed while passing!
+        req_obs = 1 if cat == "door" else self.min_confirm_observations
+        if req_obs > 1:
             for cand in list(self._candidates):
                 cx, cy = float(cand["position_xy"][0]), float(cand["position_xy"][1])
                 dist_c = math.hypot(ox - cx, oy - cy)
-                if dist_c <= self.merge_radius_m:
+                if dist_c <= eff_merge_r:
                     if cand["label"] == norm_label:
                         cand["observations"] = int(cand["observations"]) + 1
                         nx = 0.5 * cx + 0.5 * ox
@@ -176,7 +235,7 @@ class SemanticMapStore:
                         cand["confidence"] = round(max(float(cand["confidence"]), float(confidence)), 3)
                         if norm_state:
                             cand["state"] = norm_state
-                        if cand["observations"] >= self.min_confirm_observations:
+                        if cand["observations"] >= req_obs:
                             self._candidates.remove(cand)
                             ox, oy = nx, ny
                             rgx, rgy, ryaw = compute_station_approach_pose((ox, oy), robot_xy, standoff_meters=self.standoff_m)
@@ -208,6 +267,7 @@ class SemanticMapStore:
             "id": self._next_lm_id,
             "label": norm_label,
             "category": cat,
+            "persistence": persistence,
             "state": norm_state,
             "state_change": "",
             "position_xy": [round(ox, 3), round(oy, 3)],
@@ -216,6 +276,7 @@ class SemanticMapStore:
             "dist_source": dist_source,
             "notes": notes,
             "observations": obs_init,
+            "last_seen_unix": now_u,
             "last_seen_iso": _now_iso(),
         }
         self._next_lm_id += 1
@@ -240,12 +301,22 @@ class SemanticMapStore:
             pex, pey = float(pw["end_xy"][0]), float(pw["end_xy"][1])
             pmx, pmy = 0.5 * (psx + pex), 0.5 * (psy + pey)
             pyaw = float(pw.get("yaw_rad", 0.0))
-            # Check collinearity (parallel or 180-deg opposite) and proximity
+            # Check collinearity (parallel or 180-deg opposite) and point-to-segment proximity along long corridors
             ang_diff = abs(math.atan2(math.sin(yaw_rad - pyaw), math.cos(yaw_rad - pyaw)))
-            collinear = (ang_diff <= math.radians(18.0)) or (abs(ang_diff - math.pi) <= math.radians(18.0))
-            if collinear and math.hypot(mx - pmx, my - pmy) <= 2.2:
+            collinear = (ang_diff <= math.radians(24.0)) or (abs(ang_diff - math.pi) <= math.radians(24.0))
+            if not collinear:
+                continue
+            dx, dy = pex - psx, pey - psy
+            seg_len_sq = max(1e-6, dx * dx + dy * dy)
+            min_seg_dist = 999.0
+            for qx, qy in ((sx, sy), (ex, ey), (mx, my)):
+                t_clamped = max(0.0, min(1.0, ((qx - psx) * dx + (qy - psy) * dy) / seg_len_sq))
+                proj_x, proj_y = psx + t_clamped * dx, psy + t_clamped * dy
+                min_seg_dist = min(min_seg_dist, math.hypot(qx - proj_x, qy - proj_y))
+            c, s = math.cos(pyaw), math.sin(pyaw)
+            perp_off = abs(-s * (mx - pmx) + c * (my - pmy))
+            if min_seg_dist <= 2.4 and perp_off <= 1.8:
                 # Project all 4 endpoints onto existing axis to span the full discovered straight hallway
-                c, s = math.cos(pyaw), math.sin(pyaw)
                 pts = [(psx, psy), (pex, pey), (sx, sy), (ex, ey)]
                 projs = [c * (x - pmx) + s * (y - pmy) for (x, y) in pts]
                 t_min, t_max = min(projs), max(projs)

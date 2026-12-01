@@ -1694,6 +1694,39 @@ class Go2RVizBridgeNode(Node):
                 cv2.rectangle(bar, (0, vh - 46), (vw, vh), (18, 24, 36), -1)
                 cv2.addWeighted(bar, 0.76, vis, 0.24, 0, vis)
                 if vlm_sc is not None:
+                    # Draw 2D bounding boxes around detected objects (tables, doors, chairs — never people!) on mirrored camera feed
+                    for obj in (vlm_sc.get("projected_objects") or [])[:8]:
+                        cat = str(obj.get("category") or "").lower()
+                        lbl = str(obj.get("label") or "obj")
+                        if cat == "person" or "person" in lbl.lower():
+                            continue
+                        st = str(obj.get("state") or "").strip().lower()
+                        pers = str(obj.get("persistence") or ("temporary" if "chair" in lbl.lower() else "static"))
+                        bbox = obj.get("bbox_1000")
+                        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+                            bx1 = int(max(2, min(vw - 6, round(float(bbox[0]) / 1000.0 * vw))))
+                            by1 = int(max(4, min(vh - 52, round(float(bbox[1]) / 1000.0 * vh))))
+                            bx2 = int(max(bx1 + 8, min(vw - 2, round(float(bbox[2]) / 1000.0 * vw))))
+                            by2 = int(max(by1 + 8, min(vh - 48, round(float(bbox[3]) / 1000.0 * vh))))
+                        else:
+                            xc = int(max(24, min(vw - 24, float(obj.get("x_norm", 0.5) or 0.5) * vw)))
+                            dm = max(0.7, min(4.5, float(obj.get("approx_dist_m", obj.get("dist_m", 2.0)) or 2.0)))
+                            sc = 1.8 / dm
+                            bw = max(44, min(int(vw * 0.42), int(vw * (0.22 if cat == "surface" else 0.16) * sc)))
+                            bh = max(40, min(int(vh * 0.58), int(vh * (0.42 if cat == "door" else 0.25) * sc)))
+                            bx1 = max(2, min(vw - bw - 2, xc - bw // 2))
+                            by1 = max(4, min(vh - bh - 50, int(vh * 0.48) - bh // 2))
+                            bx2, by2 = min(vw - 2, bx1 + bw), min(vh - 48, by1 + bh)
+                        if cat == "door":
+                            bcol = (94, 197, 34) if st == "open" else (45, 145, 255)
+                        elif pers == "temporary":
+                            bcol = (45, 210, 255)
+                        else:
+                            bcol = (255, 215, 40)
+                        cv2.rectangle(vis, (bx1, by1), (bx2, by2), bcol, 2, cv2.LINE_AA)
+                        tag = f"{lbl}{('[' + st.upper() + ']') if st else ('[TEMP]' if pers == 'temporary' else '')}"
+                        cv2.putText(vis, tag, (bx1 + 2, max(16, by1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.40, bcol, 1, cv2.LINE_AA)
+
                     top_txt = (
                         f"VERI-SOMA [{vlm_sc.get('model', 'vlm')} {vlm_sc.get('latency_ms', 0):.0f}ms] "
                         f"{vlm_sc.get('cognitive_action', '')} | Risk:{float(vlm_sc.get('risk_prob', 0))*100:.0f}% "

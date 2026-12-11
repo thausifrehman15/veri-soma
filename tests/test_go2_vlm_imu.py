@@ -1780,5 +1780,427 @@ class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
         self.assertFalse(g.update(True, narrow_front_m=1.75, front_m=1.35, floor_area_frac=0.28))
 
 
+class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
+    """Commit 3 unit tests (#15-#25): pure-function phase SM, DeferredDoorQueue, legacy parity,
+    parametrized safety shields, single-source log summary, and relative-time corridor replay fixture."""
+
+    def test_phase_sm_macro_to_exploit_on_no_frontier_and_reset(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            MACRO_NO_FRONTIER_SEC,
+            MACRO_NO_NEW_TARGET_SEC,
+            step_explore_phase,
+        )
+
+        # Just below threshold -> stays MACRO_EXPLORE
+        p1, r1 = step_explore_phase(
+            "MACRO_EXPLORE",
+            elapsed_sec=120.0,
+            max_duration_sec=600.0,
+            est_return_sec=40.0,
+            no_frontier_sec=MACRO_NO_FRONTIER_SEC - 0.5,
+            since_new_target_sec=MACRO_NO_NEW_TARGET_SEC + 2.0,
+            queued_doors_count=2,
+            has_active_door=False,
+        )
+        self.assertEqual((p1, r1), ("MACRO_EXPLORE", None))
+
+        # Brief frontier reappearance resets no_frontier_sec to 0 -> stays MACRO_EXPLORE
+        p_rst, r_rst = step_explore_phase(
+            "MACRO_EXPLORE",
+            elapsed_sec=130.0,
+            max_duration_sec=600.0,
+            est_return_sec=40.0,
+            no_frontier_sec=0.0,
+            since_new_target_sec=25.0,
+            queued_doors_count=2,
+            has_active_door=False,
+        )
+        self.assertEqual((p_rst, r_rst), ("MACRO_EXPLORE", None))
+
+        # Both timers hold & queue non-empty & budget sufficient -> GAP_EXPLOIT
+        p2, r2 = step_explore_phase(
+            "MACRO_EXPLORE",
+            elapsed_sec=145.0,
+            max_duration_sec=600.0,
+            est_return_sec=40.0,
+            no_frontier_sec=MACRO_NO_FRONTIER_SEC,
+            since_new_target_sec=MACRO_NO_NEW_TARGET_SEC,
+            queued_doors_count=2,
+            has_active_door=False,
+        )
+        self.assertEqual(p2, "GAP_EXPLOIT")
+        self.assertEqual(r2, "macro_frontiers_exhausted")
+
+        # No reverse transition from GAP_EXPLOIT back to MACRO_EXPLORE even if frontiers appear
+        p3, r3 = step_explore_phase(
+            "GAP_EXPLOIT",
+            elapsed_sec=150.0,
+            max_duration_sec=600.0,
+            est_return_sec=40.0,
+            no_frontier_sec=0.0,
+            since_new_target_sec=0.0,
+            queued_doors_count=1,
+            has_active_door=False,
+        )
+        self.assertEqual((p3, r3), ("GAP_EXPLOIT", None))
+
+    def test_phase_sm_55pct_empty_queue_stays_macro(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import MACRO_TIME_FRAC_TO_EXPLOIT, step_explore_phase
+
+        # At 55% elapsed with empty queue -> stays MACRO_EXPLORE
+        p_empty, r_empty = step_explore_phase(
+            "MACRO_EXPLORE",
+            elapsed_sec=MACRO_TIME_FRAC_TO_EXPLOIT * 600.0 + 5.0,
+            max_duration_sec=600.0,
+            est_return_sec=45.0,
+            no_frontier_sec=0.0,
+            since_new_target_sec=2.0,
+            queued_doors_count=0,
+            has_active_door=False,
+        )
+        self.assertEqual((p_empty, r_empty), ("MACRO_EXPLORE", None))
+
+        # Once a door is queued at >=55% with enough budget -> transitions to GAP_EXPLOIT
+        p_q, r_q = step_explore_phase(
+            "MACRO_EXPLORE",
+            elapsed_sec=MACRO_TIME_FRAC_TO_EXPLOIT * 600.0 + 5.0,
+            max_duration_sec=600.0,
+            est_return_sec=45.0,
+            no_frontier_sec=0.0,
+            since_new_target_sec=2.0,
+            queued_doors_count=1,
+            has_active_door=False,
+        )
+        self.assertEqual(p_q, "GAP_EXPLOIT")
+        self.assertEqual(r_q, "macro_time_fraction_reached")
+
+    def test_phase_sm_min_door_budget_skips_exploit_to_return(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            GAP_MIN_DOOR_BUDGET_SEC,
+            MACRO_NO_FRONTIER_SEC,
+            MACRO_NO_NEW_TARGET_SEC,
+            step_explore_phase,
+        )
+
+        # rem_time = 60 s, est_return = 40 s -> only 20 s < GAP_MIN_DOOR_BUDGET_SEC (25 s) -> straight to LOOP_RETURN!
+        p, why = step_explore_phase(
+            "MACRO_EXPLORE",
+            elapsed_sec=540.0,
+            max_duration_sec=600.0,
+            est_return_sec=40.0,
+            no_frontier_sec=MACRO_NO_FRONTIER_SEC + 1.0,
+            since_new_target_sec=MACRO_NO_NEW_TARGET_SEC + 1.0,
+            queued_doors_count=3,
+            has_active_door=False,
+        )
+        self.assertLess(600.0 - 540.0, 40.0 + GAP_MIN_DOOR_BUDGET_SEC)
+        self.assertEqual(p, "LOOP_RETURN")
+        self.assertEqual(why, "macro_exhausted_no_gap_budget")
+
+    def test_phase_sm_loop_return_conservative_fallback(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            LOOP_RETURN_BUFFER_SEC,
+            LOOP_RETURN_NOMINAL_SPEED_MPS,
+            estimate_return_time_sec,
+            step_explore_phase,
+        )
+
+        # When BFS is available, uses exact BFS distance
+        t_bfs = estimate_return_time_sec((10.0, 0.0), (0.0, 0.0), bfs_dist_home_m=14.0, last_known_bfs_home_m=12.0)
+        self.assertAlmostEqual(t_bfs, 14.0 / LOOP_RETURN_NOMINAL_SPEED_MPS + LOOP_RETURN_BUFFER_SEC, places=1)
+
+        # When BFS fails (None), falls back to max(last_known_bfs, 2.0 * euclid)
+        t_euclid = estimate_return_time_sec((10.0, 0.0), (0.0, 0.0), bfs_dist_home_m=None, last_known_bfs_home_m=12.0)
+        self.assertAlmostEqual(t_euclid, 20.0 / LOOP_RETURN_NOMINAL_SPEED_MPS + LOOP_RETURN_BUFFER_SEC, places=1)
+
+        t_last = estimate_return_time_sec((5.0, 0.0), (0.0, 0.0), bfs_dist_home_m=None, last_known_bfs_home_m=18.0)
+        self.assertAlmostEqual(t_last, 18.0 / LOOP_RETURN_NOMINAL_SPEED_MPS + LOOP_RETURN_BUFFER_SEC, places=1)
+
+        # Trigger LOOP_RETURN once rem_time <= est_return_sec
+        p, why = step_explore_phase(
+            "GAP_EXPLOIT",
+            elapsed_sec=530.0,
+            max_duration_sec=600.0,
+            est_return_sec=t_last,
+            no_frontier_sec=0.0,
+            since_new_target_sec=0.0,
+            queued_doors_count=2,
+            has_active_door=True,
+        )
+        self.assertEqual((p, why), ("LOOP_RETURN", "return_margin_reached"))
+
+    def test_queue_normal_aware_dedup_and_requeue_after_closed_reopen(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DeferredDoorQueue
+
+        q = DeferredDoorQueue()
+        e1, ev1 = q.enqueue((2.0, 0.0), (3.5, 0.0), (1.0, 0.0), 0.0, door_id=10, dist_m=3.5)
+        self.assertIsNotNone(ev1)
+        # Same door within 1.4m & normal within 45 deg -> merged (not duplicated), keeps closer obs
+        e1_dup, ev_dup = q.enqueue((2.2, 0.1), (3.7, 0.1), (1.2, 0.1), 0.15, door_id=10, dist_m=1.4)
+        self.assertIsNone(ev_dup)
+        self.assertEqual(e1_dup["queue_id"], e1["queue_id"])
+        self.assertAlmostEqual(e1_dup["dist_m"], 1.4, places=2)
+        self.assertEqual(q.pending_count(), 1)
+
+        # Opposite/perpendicular door within 1.4m (normal differs by 90 deg > 45 deg) -> kept SEPARATE!
+        e2, ev2 = q.enqueue((2.4, 0.4), (2.4, 1.9), (2.4, -0.6), math.pi / 2.0, door_id=11, dist_m=2.0)
+        self.assertIsNotNone(ev2)
+        self.assertNotEqual(e2["queue_id"], e1["queue_id"])
+        self.assertEqual(q.pending_count(), 2)
+
+        # Mark e1 failed(reclassified_closed); later reopened observation IS allowed to re-queue!
+        q.mark_failed(e1["queue_id"], "reclassified_closed")
+        self.assertEqual(q.pending_count(), 1)
+        e1_re, ev_re = q.enqueue((2.1, 0.0), (3.6, 0.0), (1.1, 0.0), 0.0, door_id=10, dist_m=1.3, reopened_now=True)
+        self.assertIsNotNone(e1_re)
+        self.assertIsNotNone(ev_re)
+        self.assertTrue(ev_re.get("requeued_after_closed"))
+        self.assertEqual(q.pending_count(), 2)
+
+        # Mark e2 failed(lidar_blocked); NOT re-queued even if seen again
+        q.mark_failed(e2["queue_id"], "lidar_blocked")
+        e2_re, ev2_re = q.enqueue((2.4, 0.4), (2.4, 1.9), (2.4, -0.6), math.pi / 2.0, door_id=11, dist_m=1.2, reopened_now=True)
+        self.assertIsNone(e2_re)
+        self.assertIsNone(ev2_re)
+
+    def test_queue_dynamic_bfs_reordering_and_per_door_cap(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            DeferredDoorQueue,
+            GAP_PER_DOOR_MAX_SEC,
+            compute_grid_bfs_path_length,
+            effective_per_door_cap_sec,
+        )
+
+        # Build a 40x40 open grid (0.2m res -> 8m x 8m) with a wall separating robot from Door A (detour) vs Door B (direct)
+        w, h, res = 40, 40, 0.2
+        grid = np.zeros((h, w), dtype=np.int16)
+        # Vertical wall at x=4.0m (col 20) from y=0..6.8m (rows 0..34) forcing long detour around top to reach (5.0, 1.0)
+        grid[0:34, 20] = 100
+        g_list = grid.ravel().tolist()
+
+        cost_fn = lambda s, g: compute_grid_bfs_path_length(g_list, w, h, res, (0.0, 0.0), s, g, obstacle_clearance_m=0.2)
+        d_a = cost_fn((3.0, 1.0), (5.0, 1.0))  # Euclidean 2.0m, but BFS detour around wall is ~13m!
+        d_b = cost_fn((3.0, 1.0), (1.0, 4.0))  # Euclidean 3.6m, direct BFS ~4.0m!
+        self.assertIsNotNone(d_a)
+        self.assertIsNotNone(d_b)
+        self.assertGreater(d_a, d_b + 4.0)
+
+        q = DeferredDoorQueue()
+        e_a, _ = q.enqueue((5.2, 1.0), (6.5, 1.0), (5.0, 1.0), 0.0, door_id=1)
+        e_b, _ = q.enqueue((0.8, 4.0), (0.2, 4.0), (1.0, 4.0), math.pi, door_id=2)
+
+        # From (3.0, 1.0), dynamic BFS MUST pop Door B first (shorter actual path despite larger Euclidean dist!)
+        pop1, _ = q.pop_next((3.0, 1.0), now_mono=100.0, path_cost_fn=cost_fn)
+        self.assertEqual(pop1["queue_id"], e_b["queue_id"])
+        q.mark_entered(pop1["queue_id"])
+
+        # After moving to (5.0, 2.0), Door A is now right next to robot and pops next
+        pop2, _ = q.pop_next((5.0, 2.0), now_mono=120.0, path_cost_fn=cost_fn)
+        self.assertEqual(pop2["queue_id"], e_a["queue_id"])
+
+        # Per-door cap obeys min(GAP_PER_DOOR_MAX_SEC, rem_time - est_return_sec)
+        self.assertAlmostEqual(effective_per_door_cap_sec(200.0, 40.0), GAP_PER_DOOR_MAX_SEC, places=2)
+        self.assertAlmostEqual(effective_per_door_cap_sec(65.0, 40.0), 25.0, places=2)
+        self.assertAlmostEqual(effective_per_door_cap_sec(30.0, 40.0), 0.0, places=2)
+
+    def test_queue_revalidate_on_pop_and_retry_limit(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DeferredDoorQueue, MAX_DOOR_RETRIES_COUNT
+
+        q = DeferredDoorQueue()
+        e_closed, _ = q.enqueue((1.0, 0.0), (2.5, 0.0), (0.2, 0.0), 0.0, door_id=21)
+        e_open, _ = q.enqueue((5.0, 0.0), (6.5, 0.0), (4.2, 0.0), 0.0, door_id=22)
+
+        # On pop, door 21 is no longer in known_open_ids -> skipped as failed(reclassified_closed), door 22 popped!
+        popped, evs = q.pop_next((0.0, 0.0), now_mono=10.0, known_open_ids={22})
+        self.assertEqual(popped["queue_id"], e_open["queue_id"])
+        failed_evs = [e for e in evs if e["stage"] == "failed"]
+        self.assertEqual(len(failed_evs), 1)
+        self.assertEqual(failed_evs[0]["queue_id"], e_closed["queue_id"])
+        self.assertEqual(failed_evs[0]["fail_reason"], "reclassified_closed")
+
+        # Retry limit MAX_DOOR_RETRIES_COUNT = 2
+        term1, ev_r1 = q.record_attempt_failure(e_open["queue_id"], "timeout_stall", now_mono=20.0, retry_cooldown_sec=5.0)
+        self.assertFalse(term1)
+        self.assertEqual(ev_r1["stage"], "retry_queued")
+        term2, ev_r2 = q.record_attempt_failure(e_open["queue_id"], "timeout_stall", now_mono=30.0, retry_cooldown_sec=5.0)
+        self.assertTrue(term2)
+        self.assertEqual(ev_r2["stage"], "failed")
+        self.assertEqual(e_open["attempts"], MAX_DOOR_RETRIES_COUNT)
+
+    def test_legacy_strategy_parity_keeps_fixes_without_deferral(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            FurnitureGuardState,
+            build_arg_parser,
+            pick_unvisited_open_door,
+        )
+        from vlm.sensor_context import resolve_door_open_state
+
+        # Default CLI strategy is legacy (safe rollout)
+        args = build_arg_parser().parse_args([])
+        self.assertEqual(args.explore_strategy, "legacy")
+
+        # Legacy still immediately selects an unvisited open door without deferring
+        door_scene = {
+            "timestamp": 1700000000.0,
+            "known_open_doors": [{"id": 3, "position_xy": [2.2, 0.0], "approach_xy": [1.0, 0.0], "state": "open"}],
+        }
+        cand = pick_unvisited_open_door(door_scene, (0.0, 0.0, 0.0), entered_door_xys=[])
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand["door_id"], 3)
+
+        # Commits 1 & 2 fixes remain active in legacy mode:
+        self.assertEqual(resolve_door_open_state("door", "closed", 0.5, 1.4, [5.0] * 180, -math.pi / 2, math.pi / 180), "closed")
+        fg = FurnitureGuardState()
+        self.assertFalse(fg.update(True, narrow_front_m=1.2, front_m=1.0, floor_area_frac=0.10))
+        self.assertTrue(fg.update(True, narrow_front_m=1.2, front_m=1.0, floor_area_frac=0.10))
+
+    def test_safety_shields_parametrized_across_both_phases(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import compute_slow_vlm_explore_cmd
+
+        now_u = 1700000000.0
+        clear_sec = {"front": 3.0, "front_left": 2.5, "left": 2.0, "rear": 2.0, "right": 2.0, "front_right": 2.5}
+        bumper_gap = {"valid_scan": True, "narrow_front_m": 0.42, "front_bumper_blocked": True, "rear_clear": True, "gap_found": True, "gap_width_m": 0.85}
+        closed_glass_scene = {
+            "timestamp": now_u,
+            "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "projected_objects": [{"label": "glass_door", "state": "closed", "x_norm": 0.50, "dist_m": 1.3}],
+            "hazards": [],
+        }
+
+        for phase, door_bearing in (("MACRO_EXPLORE", None), ("GAP_EXPLOIT", 0.05)):
+            with self.subTest(phase=phase):
+                # 1. Tilt shield
+                vx, vyaw, why = compute_slow_vlm_explore_cmd(
+                    clear_sec, 16.0, None, 0.0, now_unix=now_u, open_door_bearing_rad=door_bearing
+                )
+                self.assertEqual((vx, vyaw, why), (0.0, 0.0, "SAFE_STOP_TILT"))
+
+                # 2. Chin-bumper shield
+                vx_b, _, why_b = compute_slow_vlm_explore_cmd(
+                    clear_sec, 1.0, None, 0.0, now_unix=now_u, open_door_bearing_rad=door_bearing, doorway_gap=bumper_gap
+                )
+                self.assertLessEqual(vx_b, 0.0)
+                self.assertIn(why_b, ("LIDAR_BACKUP", "LIDAR_AVOID_TURN", "CORRIDOR_UTURN"))
+
+                # 3. Closed/glass door shield
+                vx_g, _, why_g = compute_slow_vlm_explore_cmd(
+                    clear_sec, 1.0, closed_glass_scene, 0.0, now_unix=now_u, open_door_bearing_rad=door_bearing
+                )
+                self.assertEqual((vx_g, why_g), (0.0, "VLM_CLOSED_DOOR_TURN"))
+
+    def test_finalize_logs_derives_deferred_doors_and_unreachable_fraction(self) -> None:
+        from scripts.finalize_run_logs import compute_run_metrics
+
+        explorer_rows = [
+            {"timestamp_unix": 100.0, "reason": "FRONTIER_WALK_TURN"},
+            {"timestamp_unix": 101.0, "event_type": "door_lifecycle", "stage": "queued", "queue_id": 1, "reachable_at_queue": True},
+            {"timestamp_unix": 102.0, "event_type": "door_lifecycle", "stage": "queued", "queue_id": 2, "reachable_at_queue": True},
+            {"timestamp_unix": 103.0, "event_type": "door_lifecycle", "stage": "queued", "queue_id": 3, "reachable_at_queue": False},
+            {"timestamp_unix": 104.0, "event_type": "door_lifecycle", "stage": "queued", "queue_id": 4, "reachable_at_queue": False},
+            {"timestamp_unix": 110.0, "event_type": "phase_transition", "from_phase": "MACRO_EXPLORE", "to_phase": "GAP_EXPLOIT", "transition_reason": "macro_frontiers_exhausted", "queued_doors": 4, "elapsed_sec": 10.0},
+            {"timestamp_unix": 111.0, "event_type": "door_lifecycle", "stage": "popped", "queue_id": 1, "reachable_at_queue": True},
+            {"timestamp_unix": 115.0, "event_type": "door_lifecycle", "stage": "entered", "queue_id": 1, "reachable_at_queue": True},
+            {"timestamp_unix": 116.0, "event_type": "door_lifecycle", "stage": "failed", "queue_id": 2, "reachable_at_queue": True, "fail_reason": "reclassified_closed"},
+        ]
+        summary = compute_run_metrics([], [], explorer_rows, map_name="test_two_phase")
+        dd = summary["explorer"]["deferred_doors"]
+        self.assertEqual(summary["explorer"]["state_counts"], {"FRONTIER_WALK_TURN": 1})
+        self.assertEqual(len(summary["explorer"]["phase_transitions"]), 1)
+        self.assertEqual(dd["queued_total"], 4)
+        self.assertEqual(dd["reachable_at_queue"], 2)
+        self.assertEqual(dd["unreachable_at_queue"], 2)
+        self.assertAlmostEqual(dd["unreachable_fraction"], 0.5, places=3)
+        self.assertTrue(dd["unreachable_flagged"])  # 50% > 30% flag threshold!
+        self.assertEqual(dd["entered"], 1)
+        self.assertEqual(dd["entered_reachable"], 1)
+        self.assertAlmostEqual(dd["reachable_entry_rate"], 0.5, places=3)
+        self.assertEqual(dd["failed"], 1)
+        self.assertEqual(dd["failed_reasons"], {"reclassified_closed": 1})
+        self.assertEqual(dd["remaining_queued"], 2)
+
+    def test_corridor_door_replay_fixture_20261211(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            DoorCommitTracker,
+            FurnitureGuardState,
+            compute_slow_vlm_explore_cmd,
+        )
+        from vlm.sensor_context import detect_glass_suspect_door, resolve_door_open_state
+
+        fixture_path = REPO_ROOT / "tests" / "fixtures" / "corridor_door_replay_20261211.json"
+        self.assertTrue(fixture_path.exists())
+        self.assertLess(fixture_path.stat().st_size, 5120)  # Committed fixture strictly < 5 KB
+        data = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+        # Replay Bug 1: VLM door(closed) with deep LiDAR between jambs MUST stay closed (zero false-opens!)
+        ang_min = -math.pi / 2.0
+        ang_inc = math.radians(1.0)
+        for case in data["bug1_closed_door_cases"]:
+            ranges = []
+            for i in range(181):
+                a = ang_min + i * ang_inc
+                ranges.append(case["center_depth_m"] if abs(a) <= math.radians(8.0) else case["jamb_dist_m"])
+            st = resolve_door_open_state("door", case["vlm_state"], case["x_norm"], case["approx_dist_m"], ranges, ang_min, ang_inc)
+            gs = detect_glass_suspect_door(case["vlm_state"], case["x_norm"], case["approx_dist_m"], ranges, ang_min, ang_inc)
+            self.assertEqual(st, case["expected_state"], msg=case["case_id"])
+            self.assertEqual(gs, case["expected_glass_suspect"], msg=case["case_id"])
+
+        # Replay Bug 2: Open doorway threshold frames MUST NOT stall on AWAIT_VLM or false VLM_FURNITURE_AVOID_TURN!
+        tracker = DoorCommitTracker()
+        fg = FurnitureGuardState()
+        crossed = False
+        now_u = 1700000000.0
+        for idx, fr in enumerate(data["bug2_doorway_threshold_frames"]):
+            t_mono = 100.0 + float(fr["t_offset_s"])
+            if idx == 0:
+                tracker.start(tuple(fr["door_xy"]), float(fr["door_normal_yaw"]), tuple(fr["robot_xy"]), now_mono=t_mono)
+            committed, outcome, s_along = tracker.update(tuple(fr["robot_xy"]), now_mono=t_mono, front_m=float(fr["front_m"]))
+            if outcome == "crossed":
+                crossed = True
+            furn_blk = fg.update(
+                bool(fr["vlm_furniture_blocking"]),
+                float(fr["narrow_front_m"]),
+                float(fr["front_m"]),
+                float(fr["floor_area_frac"]),
+            )
+            self.assertFalse(furn_blk, msg=f"frame {idx} should NOT trigger furniture block on clear doorway")
+            scene = {
+                "timestamp": now_u,
+                "cognitive_action": "CONTINUE_AUTONOMOUS",
+                "floor_path": {"polygon_area_fraction": float(fr["floor_area_frac"]), "polygon_center_uv": [0.50, 0.72]},
+                "projected_objects": (
+                    [{"label": "chair", "state": "none", "x_norm": 0.50, "dist_m": 1.0, "bbox_1000": [320, 420, 680, 860]}]
+                    if fr["vlm_furniture_blocking"]
+                    else []
+                ),
+                "hazards": [],
+            }
+            gap = {
+                "valid_scan": True,
+                "narrow_front_m": float(fr["narrow_front_m"]),
+                "front_bumper_blocked": False,
+                "rear_clear": True,
+                "gap_found": bool(fr["gap_found"]),
+                "gap_width_m": float(fr["gap_width_m"]),
+                "gap_bearing_rad": float(fr["open_door_bearing_rad"]),
+            }
+            sec = {"front": float(fr["front_m"]), "front_left": 1.3, "front_right": 1.3, "left": 1.2, "right": 1.2, "rear": 2.0}
+            vx, _, why = compute_slow_vlm_explore_cmd(
+                sec,
+                1.0,
+                scene,
+                0.0,
+                awaiting_vlm=(not committed),  # AWAIT_VLM deferred while committed!
+                now_unix=now_u,
+                open_door_bearing_rad=float(fr["open_door_bearing_rad"]),
+                doorway_gap=gap,
+                furniture_blocked_override=furn_blk,
+                commit_past_threshold=(committed and s_along > 0.0),
+            )
+            if committed:
+                self.assertGreater(vx, 0.20, msg=f"frame {idx} stalled ({why})")
+                self.assertNotIn(why, ("AWAIT_VLM", "VLM_FURNITURE_AVOID_TURN"))
+        self.assertTrue(crossed)
+
+
 if __name__ == "__main__":
     unittest.main()

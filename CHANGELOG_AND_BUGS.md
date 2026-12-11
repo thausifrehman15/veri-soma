@@ -4,6 +4,33 @@
 
 ---
 
+## 2026-12-11 (17:15) — Three-Commit Live Mapping Upgrade: Closed-Door Protection (`glass_suspect`), Wall-Aligned Commit Box + Hysteresis Furniture Guard, and Two-Phase `MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN`
+
+### Changes Made (3 Atomic Local Commits)
+- **Commit 1 (`1c76a0e`) — Symmetric Door Re-Classification & `glass_suspect` Tracking**:
+  - [vlm/sensor_context.py](file:///home/unitree/go2_slam_vlm/vlm/sensor_context.py): Removed the 2D LiDAR `closed -> open` override in `resolve_door_open_state()`; added `detect_glass_suspect_door()` flagging `VLM=closed` + deep-LiDAR-between-jambs detections as `glass_suspect: True` without flipping them open; preserved closed `glass_suspect` doors through Stage 3 wall checks.
+  - [vlm/semantic_map.py](file:///home/unitree/go2_slam_vlm/vlm/semantic_map.py): Added `DOOR_STATE_STALE_SEC=180.0`, `DOOR_DISTINCT_POSE_MIN_M=0.40`, `DOOR_CLOSE_RANGE_M=1.50`, `DOOR_MID_RANGE_M=3.00`, `door_distance_confidence()`, and symmetric `closed <-> open` re-classification in `upsert_landmark()` (distance-weighted `state_confidence`, distinct-pose `>= 0.40 m` consecutive streak ignoring same-pose repeats, `180 s` staleness decay with `glass_suspect` immune, and immediate `open -> closed` flip for `cpu_joined_handle_pair_rule` / `glass_door(closed)`).
+  - [ros2_rviz/go2_vlm_node.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_node.py): Wired `glass_suspect`, `door_state_source`, and `door_material` into `upsert_landmark()`, replacing `[DOOR/LIDAR-OPEN]` with `[DOOR/GLASS-SUSPECT]`.
+- **Commit 2 (`63570c6`) — Wall-Aligned Doorway Commit Box & Asymmetric Hysteresis Furniture Guard**:
+  - [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py): Added named constants (`FURN_*`, `DOOR_COMMIT_*`, `MAX_SAFETY_ABORTS_PER_DOOR_COUNT=3`), `estimate_door_normal_yaw()`, `door_commit_local_coords()`, `is_in_door_commit_zone()`, `DoorCommitTracker` (jitter-proof high-water-mark `max_s_along`, `8.0 s` stall / `20.0 s` cap, `s_along > 0` threshold-crossing guard, `12.0 s` safety-abort cooldown up to `3` aborts, clean `_active_open_door` abort reset), `FurnitureGuardState` (single-boolean `path_blocked` with hysteresis and intentional 2-frame trigger / 1-frame release asymmetry), `--furn-block-front-m`, and strict 4-step single-tick precedence in `_control_tick()`.
+- **Commit 3 — Two-Phase `MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN`, Observability & Single-Source Summary**:
+  - [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py): Added Phase-2 named constants (`MACRO_*`, `GAP_*`, `LOOP_RETURN_*`, `MAX_DOOR_RETRIES_COUNT=2`), `--explore-strategy {legacy,two_phase}` (default `legacy` for safe rollout; Commits 1–2 active in both modes), `compute_grid_bfs_path_length()`, conservative `estimate_return_time_sec()` (`max(last_bfs, 2.0 * euclid)` fallback), pure-function `step_explore_phase()`, `effective_per_door_cap_sec()`, `DeferredDoorQueue` (normal-aware `1.4 m + 45 deg` dedup/merge, re-queue on `closed -> open` after `failed(reclassified_closed)`, live BFS path-cost re-ordering, pop-time + approach-time LiDAR re-validation, retry & safety-abort caps), violet `#a855f7` Foxglove `GAP #n` markers + `[MACRO]/[EXPLOIT]/[RETURN]` badge prefixes, and structured `door_lifecycle` + `phase_transition` events in `explorer_events.jsonl`.
+  - [scripts/finalize_run_logs.py](file:///home/unitree/go2_slam_vlm/scripts/finalize_run_logs.py): Derived `metrics_summary.json["explorer"]["deferred_doors"]` (including `unreachable_fraction` and `> 30%` flag) and `phase_transitions` strictly from `explorer_events.jsonl`.
+  - [tests/fixtures/corridor_door_replay_20261211.json](file:///home/unitree/go2_slam_vlm/tests/fixtures/corridor_door_replay_20261211.json) & [tests/test_go2_vlm_imu.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_vlm_imu.py): Added `< 5 KB` anonymized relative-time replay fixture and all **25** explicit unit tests (`DoorReclassificationTests`, `DoorCommitAndFurnitureGuardTests`, `TwoPhaseExplorerAndReplayTests`).
+  - Updated [README.md](file:///home/unitree/go2_slam_vlm/README.md).
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Live VLM `door(closed)` detections flipped to `door[open]` (`[DOOR/LIDAR-OPEN]`) | `resolve_door_open_state()` let deep 2D LiDAR rays between jambs override `VLM=closed` (false-opening closed glass doors and recessed doors). | Removed LiDAR `closed -> open` override, added `glass_suspect` flag, and gated all `closed <-> open` flips symmetrically by VLM distance confidence, distinct-pose streak, and staleness decay. |
+| Go2 stalled at open doorway threshold instead of entering (`front=1.527 m, narrow=6.0 m, floor=23.1%`) | `AWAIT_VLM` paused Go2 inside the doorway threshold and single-frame VLM furniture triggers fired despite clear narrow LiDAR + floor path. | Added wall-normal-aligned `DoorCommitTracker` (deferring `AWAIT_VLM` only while committed, with hard safety shields always preempting) + hysteresis asymmetric `FurnitureGuardState`. |
+
+### Verification
+- `python3 -m py_compile ros2_rviz/go2_vlm_explorer.py vlm/sensor_context.py vlm/semantic_map.py ros2_rviz/go2_vlm_node.py scripts/finalize_run_logs.py && bash -n scripts/launch_go2_auto_map.sh`: **PASS**.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **175/175 OK** (`0` failures, `0` errors, `0` skipped — exact baseline `150` + `25` new tests).
+
+---
+
 ## 2026-12-11 (16:59) — Merge Latest `/home/unitree/VLM_Go2` Updates (Glass Doors, Parallel CPU Handle Rule, Entry-Frame Refinement, Door Fragment Union & Furniture Dedup)
 
 ### Changes Made

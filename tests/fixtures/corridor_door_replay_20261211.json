@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "description": "Anonymized relative-time replay fixture derived from the corridor live mapping session covering Bug 1 (VLM door(closed) with deep LiDAR between jambs) and Bug 2 (open doorway threshold stall under false furniture trigger).",
+  "bug1_closed_door_cases": [
+    {
+      "case_id": "closed_door_seq_a",
+      "t_offset_s": 0.0,
+      "vlm_state": "closed",
+      "x_norm": 0.5,
+      "approx_dist_m": 3.17,
+      "jamb_dist_m": 2.9,
+      "center_depth_m": 5.8,
+      "expected_state": "closed",
+      "expected_glass_suspect": true
+    },
+    {
+      "case_id": "closed_door_seq_b",
+      "t_offset_s": 8.85,
+      "vlm_state": "closed",
+      "x_norm": 0.5,
+      "approx_dist_m": 1.4,
+      "jamb_dist_m": 1.45,
+      "center_depth_m": 5.2,
+      "expected_state": "closed",
+      "expected_glass_suspect": true
+    },
+    {
+      "case_id": "closed_door_seq_c",
+      "t_offset_s": 14.2,
+      "vlm_state": "closed",
+      "x_norm": 0.5,
+      "approx_dist_m": 2.1,
+      "jamb_dist_m": 2.0,
+      "center_depth_m": 2.05,
+      "expected_state": "closed",
+      "expected_glass_suspect": false
+    }
+  ],
+  "bug2_doorway_threshold_frames": [
+    {
+      "t_offset_s": 0.0,
+      "robot_xy": [0.8, -3.3],
+      "door_xy": [1.5, -3.3],
+      "door_normal_yaw": 0.0,
+      "front_m": 1.527,
+      "narrow_front_m": 6.0,
+      "floor_area_frac": 0.231,
+      "gap_found": true,
+      "gap_width_m": 0.92,
+      "vlm_furniture_blocking": true,
+      "open_door_bearing_rad": 0.02
+    },
+    {
+      "t_offset_s": 1.5,
+      "robot_xy": [1.15, -3.3],
+      "door_xy": [1.5, -3.3],
+      "door_normal_yaw": 0.0,
+      "front_m": 1.48,
+      "narrow_front_m": 5.6,
+      "floor_area_frac": 0.245,
+      "gap_found": true,
+      "gap_width_m": 0.9,
+      "vlm_furniture_blocking": true,
+      "open_door_bearing_rad": 0.01
+    },
+    {
+      "t_offset_s": 3.2,
+      "robot_xy": [1.65, -3.3],
+      "door_xy": [1.5, -3.3],
+      "door_normal_yaw": 0.0,
+      "front_m": 1.62,
+      "narrow_front_m": 4.9,
+      "floor_area_frac": 0.26,
+      "gap_found": true,
+      "gap_width_m": 0.88,
+      "vlm_furniture_blocking": false,
+      "open_door_bearing_rad": 0.0
+    },
+    {
+      "t_offset_s": 5.0,
+      "robot_xy": [2.4, -3.3],
+      "door_xy": [1.5, -3.3],
+      "door_normal_yaw": 0.0,
+      "front_m": 2.4,
+      "narrow_front_m": 3.8,
+      "floor_area_frac": 0.34,
+      "gap_found": true,
+      "gap_width_m": 0.95,
+      "vlm_furniture_blocking": false,
+      "open_door_bearing_rad": 0.0
+    }
+  ]
+}

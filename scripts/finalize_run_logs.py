@@ -142,8 +142,77 @@ def compute_run_metrics(
         if sec.get("front") is not None:
             front_vals.append(float(sec["front"]))
 
-    # 3. Explorer metrics
-    explorer_states = Counter(str(r.get("reason", "UNKNOWN")) for r in explorer_rows)
+    # 3. Explorer metrics (including single-source deferred-door summary from door_lifecycle events)
+    explorer_states = Counter(
+        str(r.get("reason", "UNKNOWN"))
+        for r in explorer_rows
+        if r.get("event_type") not in ("door_lifecycle", "phase_transition")
+    )
+    door_records: Dict[Any, Dict[str, Any]] = {}
+    phase_transitions: List[Dict[str, Any]] = []
+    for r in explorer_rows:
+        et = r.get("event_type")
+        if et == "phase_transition":
+            phase_transitions.append(
+                {
+                    "from_phase": r.get("from_phase"),
+                    "to_phase": r.get("to_phase"),
+                    "transition_reason": r.get("transition_reason"),
+                    "queued_doors": r.get("queued_doors"),
+                    "elapsed_sec": r.get("elapsed_sec"),
+                }
+            )
+        elif et == "door_lifecycle":
+            qid = r.get("queue_id")
+            key = int(qid) if qid is not None else tuple(r.get("door_xy") or (0.0, 0.0))
+            rec = door_records.setdefault(
+                key,
+                {
+                    "reachable_at_queue": bool(r.get("reachable_at_queue", False)),
+                    "final_stage": "queued",
+                    "fail_reason": "",
+                },
+            )
+            if r.get("stage") == "queued":
+                rec["reachable_at_queue"] = bool(r.get("reachable_at_queue", rec["reachable_at_queue"]))
+                rec["final_stage"] = "queued"
+                rec["fail_reason"] = ""
+            elif r.get("stage") in ("popped", "retry_queued", "safety_cooldown"):
+                rec["final_stage"] = str(r.get("stage"))
+            elif r.get("stage") == "entered":
+                rec["final_stage"] = "entered"
+                rec["fail_reason"] = ""
+            elif r.get("stage") == "failed":
+                rec["final_stage"] = "failed"
+                rec["fail_reason"] = str(r.get("fail_reason") or "unknown")
+
+    queued_total = len(door_records)
+    reachable_total = sum(1 for rec in door_records.values() if rec["reachable_at_queue"])
+    unreachable_total = queued_total - reachable_total
+    entered_total = sum(1 for rec in door_records.values() if rec["final_stage"] == "entered")
+    entered_reachable = sum(
+        1 for rec in door_records.values() if rec["reachable_at_queue"] and rec["final_stage"] == "entered"
+    )
+    failed_total = sum(1 for rec in door_records.values() if rec["final_stage"] == "failed")
+    remaining_total = queued_total - entered_total - failed_total
+    failed_reasons = Counter(
+        rec["fail_reason"] for rec in door_records.values() if rec["final_stage"] == "failed" and rec["fail_reason"]
+    )
+    unreachable_fraction = round(unreachable_total / queued_total, 4) if queued_total > 0 else 0.0
+    reachable_entry_rate = round(entered_reachable / reachable_total, 4) if reachable_total > 0 else None
+    deferred_doors_summary = {
+        "queued_total": queued_total,
+        "reachable_at_queue": reachable_total,
+        "unreachable_at_queue": unreachable_total,
+        "unreachable_fraction": unreachable_fraction,
+        "unreachable_flagged": bool(queued_total > 0 and unreachable_fraction > 0.30),
+        "entered": entered_total,
+        "entered_reachable": entered_reachable,
+        "reachable_entry_rate": reachable_entry_rate,
+        "failed": failed_total,
+        "failed_reasons": dict(failed_reasons),
+        "remaining_queued": remaining_total,
+    }
 
     # 4. Persistent semantic map summary
     sem = semantic_data or {}
@@ -196,6 +265,8 @@ def compute_run_metrics(
         "explorer": {
             "event_samples": len(explorer_rows),
             "state_counts": dict(explorer_states),
+            "phase_transitions": phase_transitions,
+            "deferred_doors": deferred_doors_summary,
         },
     }
 
@@ -230,6 +301,7 @@ def _format_summary_markdown(summary: Dict[str, Any]) -> str:
         "",
         "## Autonomous Explorer Summary",
         f"- **Logged Samples**: `{ex['event_samples']}` | **State Counts**: `{json.dumps(ex['state_counts'])}`",
+        f"- **Deferred Doors (GAP_EXPLOIT)**: `{json.dumps(ex.get('deferred_doors', {}))}`",
         "",
     ]
     return "\n".join(lines)

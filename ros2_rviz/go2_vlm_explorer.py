@@ -72,6 +72,21 @@ DOOR_COMMIT_MAX_SEC = 20.0
 DOOR_SAFETY_COOLDOWN_SEC = 12.0
 MAX_SAFETY_ABORTS_PER_DOOR_COUNT = 3
 
+# Two-phase exploration constants (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN)
+MACRO_CORRIDOR_MIN_RAY_M = 2.80
+MACRO_CORRIDOR_MIN_WIDTH_M = 1.15
+MACRO_NO_FRONTIER_SEC = 10.0
+MACRO_NO_NEW_TARGET_SEC = 15.0
+MACRO_TIME_FRAC_TO_EXPLOIT = 0.55
+GAP_NO_FRONTIER_SEC = 8.0
+GAP_MIN_DOOR_BUDGET_SEC = 25.0
+GAP_PER_DOOR_MAX_SEC = 45.0
+LOOP_RETURN_NOMINAL_SPEED_MPS = 0.28
+LOOP_RETURN_BUFFER_SEC = 18.0
+MAX_DOOR_RETRIES_COUNT = 2
+DOOR_DEDUP_RADIUS_M = 1.40
+DOOR_DEDUP_NORMAL_DEG = 45.0
+
 
 def estimate_door_normal_yaw(
     door_xy: Tuple[float, float],
@@ -288,6 +303,357 @@ class FurnitureGuardState:
 
 def _wrap_pi(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def estimate_return_time_sec(
+    robot_xy: Tuple[float, float],
+    start_xy: Tuple[float, float],
+    *,
+    bfs_dist_home_m: Optional[float] = None,
+    last_known_bfs_home_m: float = 0.0,
+    nominal_speed_mps: float = LOOP_RETURN_NOMINAL_SPEED_MPS,
+    buffer_sec: float = LOOP_RETURN_BUFFER_SEC,
+) -> float:
+    """Continuously estimate safe time (s) needed to return home for loop closure.
+
+    Uses live BFS path length when available; otherwise falls back conservatively to
+    max(last_known_bfs_home_m, 2.0 * euclidean_dist_home).
+    """
+    if bfs_dist_home_m is not None and math.isfinite(bfs_dist_home_m) and bfs_dist_home_m >= 0.0:
+        dist_home = float(bfs_dist_home_m)
+    else:
+        euclid = math.hypot(float(robot_xy[0]) - float(start_xy[0]), float(robot_xy[1]) - float(start_xy[1]))
+        dist_home = max(float(last_known_bfs_home_m), 2.0 * euclid)
+    return round(dist_home / max(0.05, float(nominal_speed_mps)) + float(buffer_sec), 2)
+
+
+def effective_per_door_cap_sec(rem_time_sec: float, est_return_sec: float) -> float:
+    """Per-door room exploration cap, bounded by remaining time before LOOP_RETURN margin."""
+    return round(min(GAP_PER_DOOR_MAX_SEC, max(0.0, float(rem_time_sec) - float(est_return_sec))), 2)
+
+
+def step_explore_phase(
+    current_phase: str,
+    *,
+    elapsed_sec: float,
+    max_duration_sec: float,
+    est_return_sec: float,
+    no_frontier_sec: float,
+    since_new_target_sec: float,
+    queued_doors_count: int,
+    has_active_door: bool,
+) -> Tuple[str, Optional[str]]:
+    """Pure-function two-phase exploration state machine (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN).
+
+    Returns (next_phase, transition_reason_or_None). No reverse transition from GAP_EXPLOIT to MACRO_EXPLORE.
+    """
+    phase = str(current_phase or "MACRO_EXPLORE")
+    rem_time = max(0.0, float(max_duration_sec) - float(elapsed_sec))
+
+    if phase == "LOOP_RETURN":
+        return "LOOP_RETURN", None
+
+    if phase == "MACRO_EXPLORE":
+        if rem_time <= float(est_return_sec):
+            return "LOOP_RETURN", "return_margin_reached"
+
+        macro_exhausted = (
+            float(no_frontier_sec) >= MACRO_NO_FRONTIER_SEC
+            and float(since_new_target_sec) >= MACRO_NO_NEW_TARGET_SEC
+        )
+        if macro_exhausted:
+            if int(queued_doors_count) > 0 and rem_time >= float(est_return_sec) + GAP_MIN_DOOR_BUDGET_SEC:
+                return "GAP_EXPLOIT", "macro_frontiers_exhausted"
+            reason = "macro_exhausted_no_gap_budget" if int(queued_doors_count) > 0 else "macro_exhausted_empty_queue"
+            return "LOOP_RETURN", reason
+
+        if float(elapsed_sec) >= MACRO_TIME_FRAC_TO_EXPLOIT * float(max_duration_sec):
+            if int(queued_doors_count) > 0 and rem_time >= float(est_return_sec) + GAP_MIN_DOOR_BUDGET_SEC:
+                return "GAP_EXPLOIT", "macro_time_fraction_reached"
+            # Empty queue (or insufficient door budget) at 55% stays in MACRO_EXPLORE until frontiers exhaust or return margin hits.
+            return "MACRO_EXPLORE", None
+
+        return "MACRO_EXPLORE", None
+
+    if phase == "GAP_EXPLOIT":
+        if rem_time <= float(est_return_sec):
+            return "LOOP_RETURN", "return_margin_reached"
+        if int(queued_doors_count) == 0 and (not bool(has_active_door)) and float(no_frontier_sec) >= GAP_NO_FRONTIER_SEC:
+            return "LOOP_RETURN", "gap_queue_and_frontiers_exhausted"
+        return "GAP_EXPLOIT", None
+
+    return "MACRO_EXPLORE", None
+
+
+class DeferredDoorQueue:
+    """In-memory per-run queue of deferred open doorways for Phase-2 (GAP_EXPLOIT).
+
+    Features:
+      - Normal-aware deduplication & merge (distance <= 1.4m AND |delta_normal| <= 45 deg).
+      - Re-queue carve-out if a door previously marked failed(reclassified_closed) is later reopened.
+      - Dynamic BFS path-cost re-ordering from Go2's live pose on every pop.
+      - Pop-time re-validation against known_open_doors, retry limit (MAX_DOOR_RETRIES_COUNT=2),
+        and separate safety-abort cooldown cap (MAX_SAFETY_ABORTS_PER_DOOR_COUNT=3).
+      - Emits structured door_lifecycle records for single-source metrics aggregation.
+    """
+
+    def __init__(
+        self,
+        *,
+        dedup_radius_m: float = DOOR_DEDUP_RADIUS_M,
+        dedup_normal_deg: float = DOOR_DEDUP_NORMAL_DEG,
+        max_retries: int = MAX_DOOR_RETRIES_COUNT,
+        max_safety_aborts: int = MAX_SAFETY_ABORTS_PER_DOOR_COUNT,
+        safety_cooldown_sec: float = DOOR_SAFETY_COOLDOWN_SEC,
+    ) -> None:
+        self.dedup_radius_m = float(dedup_radius_m)
+        self.dedup_normal_rad = math.radians(float(dedup_normal_deg))
+        self.max_retries = int(max_retries)
+        self.max_safety_aborts = int(max_safety_aborts)
+        self.safety_cooldown_sec = float(safety_cooldown_sec)
+        self._next_qid: int = 1
+        self._entries: List[Dict[str, Any]] = []
+
+    def _same_door(self, entry: Dict[str, Any], door_xy: Tuple[float, float], door_normal_yaw: float) -> bool:
+        ex, ey = float(entry["door_xy"][0]), float(entry["door_xy"][1])
+        dist = math.hypot(float(door_xy[0]) - ex, float(door_xy[1]) - ey)
+        if dist > self.dedup_radius_m:
+            return False
+        enorm = float(entry.get("door_normal_yaw", 0.0))
+        return abs(_wrap_pi(float(door_normal_yaw) - enorm)) <= self.dedup_normal_rad
+
+    @staticmethod
+    def _lifecycle_event(
+        entry: Dict[str, Any],
+        stage: str,
+        *,
+        reason: str = "",
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        ev: Dict[str, Any] = {
+            "event_type": "door_lifecycle",
+            "stage": stage,
+            "queue_id": int(entry["queue_id"]),
+            "door_id": entry.get("door_id"),
+            "door_xy": [round(float(entry["door_xy"][0]), 2), round(float(entry["door_xy"][1]), 2)],
+            "door_normal_yaw": round(float(entry.get("door_normal_yaw", 0.0)), 3),
+            "reachable_at_queue": bool(entry.get("reachable_at_queue", False)),
+            "attempts": int(entry.get("attempts", 0)),
+            "safety_aborts": int(entry.get("safety_aborts", 0)),
+        }
+        if reason:
+            ev["fail_reason"] = str(reason)
+        if extra:
+            ev.update(extra)
+        return ev
+
+    def enqueue(
+        self,
+        door_xy: Tuple[float, float],
+        target_xy: Tuple[float, float],
+        approach_xy: Tuple[float, float],
+        door_normal_yaw: float,
+        *,
+        door_id: Optional[int] = None,
+        door_width_m: float = 0.90,
+        dist_m: float = 3.0,
+        reachable_at_queue: bool = True,
+        reopened_now: bool = False,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Insert or merge a confirmed open doorway. Returns (entry_or_None, lifecycle_event_or_None)."""
+        dxy = (float(door_xy[0]), float(door_xy[1]))
+        txy = (float(target_xy[0]), float(target_xy[1]))
+        axy = (float(approach_xy[0]), float(approach_xy[1]))
+        obs_dist = max(0.1, float(dist_m))
+
+        for entry in self._entries:
+            if not self._same_door(entry, dxy, door_normal_yaw):
+                continue
+            st = str(entry["status"])
+            if st in ("entered", "active"):
+                return entry, None
+            if st == "queued":
+                # Merge: keep the closer/better observation without duplicating
+                if obs_dist < float(entry.get("dist_m", 99.0)):
+                    entry["door_xy"] = dxy
+                    entry["target_xy"] = txy
+                    entry["approach_xy"] = axy
+                    entry["door_normal_yaw"] = float(door_normal_yaw)
+                    entry["door_width_m"] = float(door_width_m)
+                    entry["dist_m"] = obs_dist
+                if door_id is not None and entry.get("door_id") is None:
+                    entry["door_id"] = int(door_id)
+                entry["reachable_at_queue"] = bool(entry.get("reachable_at_queue", False) or reachable_at_queue)
+                return entry, None
+            if st == "failed":
+                # Allow re-queue ONLY if previously failed(reclassified_closed) and later reopened!
+                if str(entry.get("fail_reason", "")) == "reclassified_closed" and reopened_now:
+                    entry["status"] = "queued"
+                    entry["fail_reason"] = ""
+                    entry["attempts"] = 0
+                    entry["cooldown_until_mono"] = 0.0
+                    entry["door_xy"] = dxy
+                    entry["target_xy"] = txy
+                    entry["approach_xy"] = axy
+                    entry["door_normal_yaw"] = float(door_normal_yaw)
+                    entry["door_width_m"] = float(door_width_m)
+                    entry["dist_m"] = obs_dist
+                    entry["reachable_at_queue"] = bool(reachable_at_queue)
+                    if door_id is not None:
+                        entry["door_id"] = int(door_id)
+                    ev = self._lifecycle_event(entry, "queued", extra={"requeued_after_closed": True})
+                    return entry, ev
+                return None, None
+
+        entry = {
+            "queue_id": self._next_qid,
+            "door_id": int(door_id) if door_id is not None else None,
+            "door_xy": dxy,
+            "target_xy": txy,
+            "approach_xy": axy,
+            "door_normal_yaw": float(door_normal_yaw),
+            "door_width_m": float(door_width_m),
+            "dist_m": obs_dist,
+            "reachable_at_queue": bool(reachable_at_queue),
+            "attempts": 0,
+            "safety_aborts": 0,
+            "cooldown_until_mono": 0.0,
+            "status": "queued",
+            "fail_reason": "",
+            "source": "deferred_queue",
+        }
+        self._next_qid += 1
+        self._entries.append(entry)
+        ev = self._lifecycle_event(entry, "queued")
+        return entry, ev
+
+    def queued_entries(self, now_mono: Optional[float] = None) -> List[Dict[str, Any]]:
+        out = [e for e in self._entries if e["status"] == "queued"]
+        if now_mono is not None:
+            out = [e for e in out if float(e.get("cooldown_until_mono", 0.0)) <= float(now_mono)]
+        return out
+
+    def pending_count(self) -> int:
+        return sum(1 for e in self._entries if e["status"] == "queued")
+
+    def pop_next(
+        self,
+        robot_xy: Tuple[float, float],
+        now_mono: float,
+        *,
+        known_open_ids: Optional[Set[int]] = None,
+        known_closed_xys: Sequence[Tuple[float, float]] = (),
+        path_cost_fn: Optional[Any] = None,
+    ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Re-validate queued doors and pop the lowest live-BFS-cost eligible door."""
+        events: List[Dict[str, Any]] = []
+        eligible: List[Tuple[float, Dict[str, Any]]] = []
+        rx, ry = float(robot_xy[0]), float(robot_xy[1])
+
+        for entry in list(self._entries):
+            if entry["status"] != "queued":
+                continue
+            if float(entry.get("cooldown_until_mono", 0.0)) > float(now_mono):
+                continue
+
+            # Pop-time re-validation against semantic map open/closed state
+            did = entry.get("door_id")
+            dxy = entry["door_xy"]
+            closed_by_id = (did is not None) and (known_open_ids is not None) and (int(did) not in known_open_ids)
+            closed_by_xy = any(math.hypot(dxy[0] - float(cx), dxy[1] - float(cy)) <= 1.2 for cx, cy in known_closed_xys)
+            if closed_by_id or closed_by_xy:
+                entry["status"] = "failed"
+                entry["fail_reason"] = "reclassified_closed"
+                events.append(self._lifecycle_event(entry, "failed", reason="reclassified_closed"))
+                continue
+
+            cost: Optional[float] = None
+            if path_cost_fn is not None:
+                try:
+                    cost = path_cost_fn((rx, ry), entry["approach_xy"])
+                except Exception:
+                    cost = None
+            if cost is None or not math.isfinite(float(cost)):
+                # Unreachable via BFS: sort strictly behind BFS-reachable doors
+                sort_cost = 10000.0 + math.hypot(entry["approach_xy"][0] - rx, entry["approach_xy"][1] - ry)
+            else:
+                sort_cost = float(cost)
+            eligible.append((sort_cost, entry))
+
+        if not eligible:
+            return None, events
+
+        eligible.sort(key=lambda item: (item[0], int(item[1]["queue_id"])))
+        chosen_cost, chosen = eligible[0]
+        chosen["status"] = "active"
+        chosen["active_since_mono"] = float(now_mono)
+        events.append(self._lifecycle_event(chosen, "popped", extra={"bfs_cost_m": round(chosen_cost, 2)}))
+        return chosen, events
+
+    def mark_entered(self, queue_id: int) -> Optional[Dict[str, Any]]:
+        for entry in self._entries:
+            if int(entry["queue_id"]) == int(queue_id):
+                entry["status"] = "entered"
+                entry["fail_reason"] = ""
+                return self._lifecycle_event(entry, "entered")
+        return None
+
+    def mark_failed(self, queue_id: int, reason: str) -> Optional[Dict[str, Any]]:
+        for entry in self._entries:
+            if int(entry["queue_id"]) == int(queue_id):
+                entry["status"] = "failed"
+                entry["fail_reason"] = str(reason)
+                return self._lifecycle_event(entry, "failed", reason=reason)
+        return None
+
+    def record_attempt_failure(
+        self,
+        queue_id: int,
+        reason: str,
+        now_mono: float,
+        *,
+        retry_cooldown_sec: float = 20.0,
+    ) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """Increment retry counter; mark failed if retry limit hit or terminal reason.
+
+        Returns (is_terminal_failure, lifecycle_event_or_None).
+        """
+        for entry in self._entries:
+            if int(entry["queue_id"]) != int(queue_id):
+                continue
+            if reason in ("reclassified_closed", "lidar_blocked", "per_door_timeout"):
+                entry["status"] = "failed"
+                entry["fail_reason"] = str(reason)
+                return True, self._lifecycle_event(entry, "failed", reason=reason)
+            entry["attempts"] = int(entry.get("attempts", 0)) + 1
+            if entry["attempts"] >= self.max_retries:
+                entry["status"] = "failed"
+                entry["fail_reason"] = f"max_retries({reason})"
+                return True, self._lifecycle_event(entry, "failed", reason=entry["fail_reason"])
+            entry["status"] = "queued"
+            entry["cooldown_until_mono"] = float(now_mono) + float(retry_cooldown_sec)
+            return False, self._lifecycle_event(entry, "retry_queued", reason=reason)
+        return False, None
+
+    def record_safety_abort(
+        self,
+        queue_id: int,
+        trigger: str,
+        now_mono: float,
+    ) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """Handle transient safety abort without burning retry attempts, up to max_safety_aborts."""
+        for entry in self._entries:
+            if int(entry["queue_id"]) != int(queue_id):
+                continue
+            entry["safety_aborts"] = int(entry.get("safety_aborts", 0)) + 1
+            if entry["safety_aborts"] >= self.max_safety_aborts:
+                entry["status"] = "failed"
+                entry["fail_reason"] = "repeated_safety_abort"
+                return True, self._lifecycle_event(entry, "failed", reason="repeated_safety_abort")
+            entry["status"] = "queued"
+            entry["cooldown_until_mono"] = float(now_mono) + self.safety_cooldown_sec
+            return False, self._lifecycle_event(entry, "safety_cooldown", reason=trigger)
+        return False, None
 
 
 def _yaw_from_quat(qx: float, qy: float, qz: float, qw: float) -> float:
@@ -599,7 +965,7 @@ def find_longest_clear_lidar_bearing(
     return (round(best[1], 4), round(best[2], 2)) if best is not None else None
 
 
-def compute_grid_bfs_next_waypoint(
+def _compute_grid_bfs_path(
     grid_data: Sequence[int],
     width: int,
     height: int,
@@ -608,13 +974,9 @@ def compute_grid_bfs_next_waypoint(
     start_xy: Tuple[float, float],
     goal_xy: Tuple[float, float],
     *,
-    lookahead_m: float = 1.6,
     obstacle_clearance_m: float = 0.25,
-) -> Optional[Tuple[float, float]]:
-    """Find a wall-avoiding intermediate waypoint along free /map cells using fast 2D grid BFS.
-
-    Prevents LOOP_RETURN_WALK and around-corner frontier navigation from steering straight into walls!
-    """
+) -> Optional[Tuple[List[Tuple[int, int]], float]]:
+    """Compute an 8-connected wall-avoiding grid BFS path. Returns (path_rc, eff_res) or None."""
     if width < 4 or height < 4 or resolution <= 0.0 or len(grid_data) < width * height:
         return None
     ox, oy = float(origin_xy[0]), float(origin_xy[1])
@@ -682,9 +1044,75 @@ def compute_grid_bfs_next_waypoint(
         path.append(cur)
         cur = parent.get(cur)
     path.reverse()
+    return path, float(eff_res)
+
+
+def compute_grid_bfs_path_length(
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    start_xy: Tuple[float, float],
+    goal_xy: Tuple[float, float],
+    *,
+    obstacle_clearance_m: float = 0.25,
+) -> Optional[float]:
+    """Return exact metric BFS path length (m) along free /map cells, or None if unreachable."""
+    res = _compute_grid_bfs_path(
+        grid_data,
+        width,
+        height,
+        resolution,
+        origin_xy,
+        start_xy,
+        goal_xy,
+        obstacle_clearance_m=obstacle_clearance_m,
+    )
+    if res is None:
+        return None
+    path, eff_res = res
+    if len(path) < 2:
+        return round(math.hypot(float(goal_xy[0]) - float(start_xy[0]), float(goal_xy[1]) - float(start_xy[1])), 3)
+    total = 0.0
+    for (r0, c0), (r1, c1) in zip(path[:-1], path[1:]):
+        total += math.hypot(r1 - r0, c1 - c0) * eff_res
+    return round(total, 3)
+
+
+def compute_grid_bfs_next_waypoint(
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    start_xy: Tuple[float, float],
+    goal_xy: Tuple[float, float],
+    *,
+    lookahead_m: float = 1.6,
+    obstacle_clearance_m: float = 0.25,
+) -> Optional[Tuple[float, float]]:
+    """Find a wall-avoiding intermediate waypoint along free /map cells using fast 2D grid BFS.
+
+    Prevents LOOP_RETURN_WALK and around-corner frontier navigation from steering straight into walls!
+    """
+    res = _compute_grid_bfs_path(
+        grid_data,
+        width,
+        height,
+        resolution,
+        origin_xy,
+        start_xy,
+        goal_xy,
+        obstacle_clearance_m=obstacle_clearance_m,
+    )
+    if res is None:
+        return None
+    path, eff_res = res
     if len(path) < 2:
         return goal_xy
 
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
     # Pick the waypoint ~lookahead_m along the wall-free BFS path
     for r, c in path[1:]:
         wx = ox + (c + 0.5) * eff_res
@@ -1543,6 +1971,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--uturn-sec", type=float, default=2.30, help="Minimum committed U-turn duration at corridor dead-end.")
     p.add_argument("--loop-return-dist", type=float, default=10.0, help="Min reach (m) before allowing final loop-return home.")
     p.add_argument("--max-duration-sec", type=float, default=600.0, help="Total mapping budget (s); last 20%% reserved for loop closure.")
+    p.add_argument("--explore-strategy", choices=("legacy", "two_phase"), default="legacy", help="Exploration strategy: 'legacy' (immediate doorway entry, default) or 'two_phase' (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN).")
     p.add_argument("--furn-block-front-m", type=float, default=FURN_BLOCK_FRONT_M, help="Front LiDAR distance (m) below which VLM furniture avoidance triggers.")
     p.add_argument("--targets-yaml", default="maps/explore_targets.yaml", help="YAML file storing visited Pass-1 exploration targets (T1, T2, ...) for 2nd-pass refinement.")
     p.add_argument("--second-pass", action="store_true", help="Revisit saved Pass-1 targets from --targets-yaml in order to refine map detail & loop closure.")
@@ -1623,6 +2052,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self._door_commit = DoorCommitTracker()
             self._door_safety_abort_counts: Dict[Tuple[int, int], int] = {}
             self._furn_guard = FurnitureGuardState(block_front_m=args.furn_block_front_m)
+            self._explore_strategy: str = str(args.explore_strategy)
+            self._explore_phase: str = "MACRO_EXPLORE" if self._explore_strategy == "two_phase" else "LEGACY"
+            self._deferred_doors = DeferredDoorQueue()
+            self._last_known_bfs_home_m: float = 0.0
+            self._last_new_target_mono: float = time.monotonic()
+            self._active_door_room_start_mono: Optional[float] = None
+            self._active_door_approach_blocked_ticks: int = 0
+            self._prev_deferred_marker_ids: Set[int] = set()
             self._loop_return_active: bool = False
             self._loop_closed: bool = False
 
@@ -1682,11 +2119,152 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
             self.get_logger().info(
                 f"VLM-Sync Doorway-Squeezing Big-Office Explorer started "
-                f"(vx={args.max_vx:.2f}m/s, vyaw={args.max_vyaw:.2f}rad/s, "
+                f"(strategy={self._explore_strategy}, vx={args.max_vx:.2f}m/s, vyaw={args.max_vyaw:.2f}rad/s, "
                 f"vlm_sync={args.vlm_sync}, stride={args.stride_dist:.1f}m, "
                 f"budget={args.max_duration_sec:.0f}s, dry_run={args.dry_run}). "
                 "Press Ctrl+C anytime to stop immediately."
             )
+
+        def _log_explorer_event(self, record: Dict[str, Any]) -> None:
+            try:
+                append_jsonl(DEFAULT_STAGING_DIR / "explorer_events.jsonl", dict(record))
+            except OSError:
+                pass
+
+        def _compute_est_return_sec(self, pose: Tuple[float, float, float], m: Any) -> float:
+            with self._lock:
+                start_xy = self._start_xy
+                last_bfs = self._last_known_bfs_home_m
+            if start_xy is None:
+                return LOOP_RETURN_BUFFER_SEC
+            bfs_home: Optional[float] = None
+            if m is not None:
+                bfs_home = compute_grid_bfs_path_length(
+                    m.data,
+                    int(m.info.width),
+                    int(m.info.height),
+                    float(m.info.resolution),
+                    (float(m.info.origin.position.x), float(m.info.origin.position.y)),
+                    (pose[0], pose[1]),
+                    start_xy,
+                )
+                if bfs_home is not None:
+                    with self._lock:
+                        self._last_known_bfs_home_m = max(0.0, float(bfs_home))
+                        last_bfs = self._last_known_bfs_home_m
+            return estimate_return_time_sec(
+                (pose[0], pose[1]),
+                start_xy,
+                bfs_dist_home_m=bfs_home,
+                last_known_bfs_home_m=last_bfs,
+            )
+
+        def _update_explore_phase(self, pose: Tuple[float, float, float], m: Any, now_mono: float) -> float:
+            est_ret = self._compute_est_return_sec(pose, m)
+            if self._explore_strategy != "two_phase" or self._pass2_queue:
+                return est_ret
+            elapsed = max(0.0, now_mono - self._start_mono)
+            with self._lock:
+                cur_phase = self._explore_phase
+                no_f_sec = (now_mono - self._no_frontier_since_mono) if self._no_frontier_since_mono is not None else 0.0
+                since_new_t = max(0.0, now_mono - self._last_new_target_mono)
+                q_cnt = self._deferred_doors.pending_count()
+                has_active = self._active_open_door is not None
+            next_phase, why = step_explore_phase(
+                cur_phase,
+                elapsed_sec=elapsed,
+                max_duration_sec=args.max_duration_sec,
+                est_return_sec=est_ret,
+                no_frontier_sec=no_f_sec,
+                since_new_target_sec=since_new_t,
+                queued_doors_count=q_cnt,
+                has_active_door=has_active,
+            )
+            if next_phase != cur_phase and why is not None:
+                rem = max(0.0, args.max_duration_sec - elapsed)
+                with self._lock:
+                    self._explore_phase = next_phase
+                    if next_phase == "LOOP_RETURN":
+                        self._loop_return_active = True
+                        self._active_open_door = None
+                        self._active_door_room_start_mono = None
+                self.get_logger().info(
+                    f"[EXPLORE/PHASE] {cur_phase} -> {next_phase} "
+                    f"(reason={why}, queued={q_cnt}, rem={rem:.1f}s, est_return={est_ret:.1f}s)"
+                )
+                self._log_explorer_event(
+                    {
+                        "event_type": "phase_transition",
+                        "from_phase": cur_phase,
+                        "to_phase": next_phase,
+                        "transition_reason": why,
+                        "queued_doors": q_cnt,
+                        "elapsed_sec": round(elapsed, 2),
+                        "rem_time_sec": round(rem, 2),
+                        "est_return_sec": round(est_ret, 2),
+                    }
+                )
+            return est_ret
+
+        def _enqueue_visible_open_doors(self, vlm_scene: Optional[Dict[str, Any]], pose: Tuple[float, float, float], m: Any) -> None:
+            if not isinstance(vlm_scene, dict):
+                return
+            rx, ry, ryaw = pose
+            raw_doors: List[Tuple[Tuple[float, float], Tuple[float, float], Optional[int], float]] = []
+            for d in vlm_scene.get("known_open_doors") or []:
+                if str(d.get("state", "open")).lower() == "open" and d.get("position_xy"):
+                    px, py = float(d["position_xy"][0]), float(d["position_xy"][1])
+                    app = d.get("approach_xy")
+                    axy = (float(app[0]), float(app[1])) if (app and len(app) >= 2) else (rx, ry)
+                    raw_doors.append(((px, py), axy, d.get("id"), math.hypot(px - rx, py - ry)))
+            for obj in vlm_scene.get("projected_objects") or []:
+                if str(obj.get("label", "")).lower() == "door" and str(obj.get("state", "")).lower() == "open" and obj.get("map_xy"):
+                    px, py = float(obj["map_xy"][0]), float(obj["map_xy"][1])
+                    raw_doors.append(((px, py), (rx, ry), None, math.hypot(px - rx, py - ry)))
+            for d_xy, app_xy, did, dist_m in raw_doors:
+                if dist_m < 0.40 or dist_m > 9.0:
+                    continue
+                if m is not None:
+                    d_norm = estimate_door_normal_yaw(
+                        d_xy,
+                        app_xy,
+                        m.data,
+                        int(m.info.width),
+                        int(m.info.height),
+                        float(m.info.resolution),
+                        (float(m.info.origin.position.x), float(m.info.origin.position.y)),
+                    )
+                    bfs_len = compute_grid_bfs_path_length(
+                        m.data,
+                        int(m.info.width),
+                        int(m.info.height),
+                        float(m.info.resolution),
+                        (float(m.info.origin.position.x), float(m.info.origin.position.y)),
+                        (rx, ry),
+                        app_xy,
+                    )
+                    reachable = bfs_len is not None
+                else:
+                    d_norm = estimate_door_normal_yaw(d_xy, app_xy)
+                    reachable = True
+                tx = d_xy[0] + 1.55 * math.cos(d_norm)
+                ty = d_xy[1] + 1.55 * math.sin(d_norm)
+                entry, ev = self._deferred_doors.enqueue(
+                    d_xy,
+                    (tx, ty),
+                    app_xy,
+                    d_norm,
+                    door_id=did,
+                    dist_m=dist_m,
+                    reachable_at_queue=reachable,
+                    reopened_now=True,
+                )
+                if ev is not None:
+                    self._log_explorer_event(ev)
+                    self.get_logger().info(
+                        f"[EXPLORE/DOOR] GAP #{ev['queue_id']} queued at ({d_xy[0]:+.1f}, {d_xy[1]:+.1f}) "
+                        f"reachable={reachable} (total_queued={self._deferred_doors.pending_count()})"
+                    )
 
         def _on_scan(self, msg: LaserScan) -> None:
             ranges = list(msg.ranges)
@@ -1777,6 +2355,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 # Stamp a new visited coverage target (T1, T2, ...) every 2.5m of newly discovered space
                 if all(math.hypot(rx - float(t["x"]), ry - float(t["y"])) >= 2.5 for t in self._visited_targets):
                     tid = len(self._visited_targets) + 1
+                    self._last_new_target_mono = now_mono
                     self._visited_targets.append({
                         "id": tid,
                         "x": round(rx, 2),
@@ -1827,6 +2406,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         self.get_logger().info(
                             f"[EXPLORE] Door #{aid} is now CLOSED in VLM map — cancelling doorway entry."
                         )
+                        if self._explore_strategy == "two_phase" and self._active_open_door.get("queue_id") is not None:
+                            ev = self._deferred_doors.mark_failed(int(self._active_open_door["queue_id"]), "reclassified_closed")
+                            if ev is not None:
+                                self._log_explorer_event(ev)
                         self._entered_door_xys.append(self._active_open_door["door_xy"])
                         self._active_open_door = None
                     elif self._active_open_door.get("source") == "lidar_doorway" and (
@@ -1865,6 +2448,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     tx, ty = self._active_open_door["target_xy"]
                     dist_to_target = math.hypot(rx - tx, ry - ty)
                     if dist_to_target <= 0.65:
+                        if self._explore_strategy == "two_phase" and self._active_open_door.get("queue_id") is not None:
+                            ev = self._deferred_doors.mark_entered(int(self._active_open_door["queue_id"]))
+                            if ev is not None:
+                                self._log_explorer_event(ev)
+                            self._active_door_room_start_mono = now_mono
                         self._entered_door_xys.append(self._active_open_door["door_xy"])
                         self.get_logger().info(
                             f"[EXPLORE] Completed open door entry at ({self._active_open_door['door_xy'][0]:+.1f}, "
@@ -1872,6 +2460,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         )
                         self._active_open_door = None
                     elif (now_mono - self._active_door_start_mono) > 35.0:
+                        if self._explore_strategy == "two_phase" and self._active_open_door.get("queue_id") is not None:
+                            _, ev = self._deferred_doors.record_attempt_failure(
+                                int(self._active_open_door["queue_id"]), "approach_timeout", now_mono
+                            )
+                            if ev is not None:
+                                self._log_explorer_event(ev)
                         # Do NOT permanently blacklist an uncrossed doorway — defer 30s so Go2 retries from a cleaner angle!
                         self._skipped_doors.append((self._active_open_door["door_xy"], now_mono + 30.0))
                         self.get_logger().info(
@@ -1884,34 +2478,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 self._skipped_doors = [(xy, until) for xy, until in self._skipped_doors if until > now_mono]
                 blocked_door_xys = list(self._entered_door_xys) + [xy for xy, _ in self._skipped_doors]
 
-                # Preempt unverified lidar_doorway immediately if VLM+LiDAR confirms a real open door!
-                vlm_confirmed_door = pick_unvisited_open_door(vlm_scene, pose, blocked_door_xys)
-                if (
-                    vlm_confirmed_door is not None
-                    and self._active_open_door is not None
-                    and self._active_open_door.get("source") == "lidar_doorway"
-                ):
-                    self.get_logger().info(
-                        f"[EXPLORE] Switching from unverified wall-gap to VLM+LiDAR OPEN door at ({vlm_confirmed_door['door_xy'][0]:+.1f}, {vlm_confirmed_door['door_xy'][1]:+.1f})!"
-                    )
-                    self._active_open_door = vlm_confirmed_door
-                    self._active_door_start_mono = now_mono
-                    self._active_door_marked = True
-                    self._door_avoid_hits = 0
-
-                if self._active_open_door is None and not self._loop_return_active and not self._pass2_queue:
-                    # STRICT VLM+LiDAR mutual agreement: ONLY real doors confirmed OPEN by BOTH VLM & LiDAR may trigger
-                    # OPEN_DOOR_SQUEEZE! Never invent fake 'lidar_doorway's out of gaps between chair or table legs!
-                    cand_door = vlm_confirmed_door
-                    if cand_door is not None:
-                        self._active_open_door = cand_door
+                if self._explore_strategy == "two_phase" and not self._loop_return_active and not self._pass2_queue:
+                    # Two-phase mode: queue every confirmed open door during MACRO_EXPLORE (and newly spotted ones in GAP_EXPLOIT)
+                    self._enqueue_visible_open_doors(vlm_scene, pose, m)
+                else:
+                    # Legacy mode: enter confirmed open doors immediately (Commits 1 & 2 remain fully active)
+                    vlm_confirmed_door = pick_unvisited_open_door(vlm_scene, pose, blocked_door_xys)
+                    if (
+                        vlm_confirmed_door is not None
+                        and self._active_open_door is not None
+                        and self._active_open_door.get("source") == "lidar_doorway"
+                    ):
+                        self.get_logger().info(
+                            f"[EXPLORE] Switching from unverified wall-gap to VLM+LiDAR OPEN door at ({vlm_confirmed_door['door_xy'][0]:+.1f}, {vlm_confirmed_door['door_xy'][1]:+.1f})!"
+                        )
+                        self._active_open_door = vlm_confirmed_door
                         self._active_door_start_mono = now_mono
                         self._active_door_marked = True
                         self._door_avoid_hits = 0
-                        self.get_logger().info(
-                            f"[EXPLORE] Spotted VLM+LiDAR OPEN doorway at ({cand_door['door_xy'][0]:+.1f}, "
-                            f"{cand_door['door_xy'][1]:+.1f}) — turning to inspect & squeeze in!"
-                        )
+
+                    if self._active_open_door is None and not self._loop_return_active and not self._pass2_queue:
+                        cand_door = vlm_confirmed_door
+                        if cand_door is not None:
+                            self._active_open_door = cand_door
+                            self._active_door_start_mono = now_mono
+                            self._active_door_marked = True
+                            self._door_avoid_hits = 0
+                            self.get_logger().info(
+                                f"[EXPLORE] Spotted VLM+LiDAR OPEN doorway at ({cand_door['door_xy'][0]:+.1f}, "
+                                f"{cand_door['door_xy'][1]:+.1f}) — turning to inspect & squeeze in!"
+                            )
 
                 visited_target_xys = [(float(t["x"]), float(t["y"])) for t in self._visited_targets]
 
@@ -2006,7 +2602,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         if self._no_frontier_since_mono is None:
                             self._no_frontier_since_mono = now_mono
                         if (
-                            not self._loop_closed
+                            self._explore_strategy != "two_phase"
+                            and not self._loop_closed
                             and self._active_open_door is None
                             and self._max_dist_from_start >= args.loop_return_dist
                             and (now_mono - self._no_frontier_since_mono) >= 10.0
@@ -2027,6 +2624,65 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         self._frontier_locked_mono = now_mono
                         self._frontier_avoid_hits = 0
                         self._no_frontier_since_mono = None
+
+            # Two-phase state machine update & GAP_EXPLOIT dynamic BFS door pop
+            if self._explore_strategy == "two_phase" and not self._pass2_queue:
+                est_ret = self._update_explore_phase(pose, m, now_mono)
+                with self._lock:
+                    cur_phase = self._explore_phase
+                    need_pop = cur_phase == "GAP_EXPLOIT" and self._active_open_door is None
+                    room_start = self._active_door_room_start_mono
+                    has_frontier_now = self._frontier_xy is not None
+                if need_pop and room_start is not None:
+                    rem_time = max(0.0, args.max_duration_sec - (now_mono - self._start_mono))
+                    per_door_cap = effective_per_door_cap_sec(rem_time, est_ret)
+                    if (now_mono - room_start) >= per_door_cap or not has_frontier_now:
+                        with self._lock:
+                            self._active_door_room_start_mono = None
+                        room_start = None
+                if need_pop and room_start is None:
+                    known_open_ids: Optional[Set[int]] = None
+                    known_closed_xys: List[Tuple[float, float]] = []
+                    if isinstance(vlm_scene, dict):
+                        if "known_open_doors" in vlm_scene:
+                            known_open_ids = {int(d["id"]) for d in (vlm_scene.get("known_open_doors") or []) if "id" in d}
+                        for obj in vlm_scene.get("projected_objects") or []:
+                            if str(obj.get("label", "")).lower() in ("door", "glass_door") and str(obj.get("state", "")).lower() == "closed" and obj.get("map_xy"):
+                                known_closed_xys.append((float(obj["map_xy"][0]), float(obj["map_xy"][1])))
+
+                    def _bfs_cost(start_xy_arg: Tuple[float, float], goal_xy_arg: Tuple[float, float]) -> Optional[float]:
+                        if m is None:
+                            return None
+                        return compute_grid_bfs_path_length(
+                            m.data,
+                            int(m.info.width),
+                            int(m.info.height),
+                            float(m.info.resolution),
+                            (float(m.info.origin.position.x), float(m.info.origin.position.y)),
+                            start_xy_arg,
+                            goal_xy_arg,
+                        )
+
+                    popped, pop_events = self._deferred_doors.pop_next(
+                        (rx, ry),
+                        now_mono,
+                        known_open_ids=known_open_ids,
+                        known_closed_xys=known_closed_xys,
+                        path_cost_fn=_bfs_cost,
+                    )
+                    for ev in pop_events:
+                        self._log_explorer_event(ev)
+                    if popped is not None:
+                        with self._lock:
+                            self._active_open_door = popped
+                            self._active_door_start_mono = now_mono
+                            self._active_door_marked = True
+                            self._door_avoid_hits = 0
+                            self._active_door_approach_blocked_ticks = 0
+                        self.get_logger().info(
+                            f"[EXPLORE/EXPLOIT] Popped GAP #{popped['queue_id']} at "
+                            f"({popped['door_xy'][0]:+.1f}, {popped['door_xy'][1]:+.1f}) — approaching & entering!"
+                        )
             self._publish_explore_markers(pose)
 
         def _save_explore_targets(self) -> None:
@@ -2052,6 +2708,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f_xy = self._frontier_xy
                 pass2_n = len(self._pass2_queue)
                 state_lbl = self._last_logged_reason or self._state
+                cur_phase = self._explore_phase
+                queued_doors = list(self._deferred_doors.queued_entries()) if self._explore_strategy == "two_phase" else []
 
             # 1. Visited Pass-1 covered regions (translucent 2.4m cyan discs + bold T1, T2, ... labels)
             for t in v_targets:
@@ -2136,7 +2794,55 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 gtxt.text = f"{goal_kind} ({gx:+.1f},{gy:+.1f})"
                 arr.markers.append(gtxt)
 
-            # 3. Live explorer state badge floating above Go2
+            # 3. Deferred GAP #n markers in Foxglove (violet #a855f7, distinct from green/red doors & cyan T-discs)
+            cur_qids: Set[int] = set()
+            for qd in queued_doors:
+                qid = int(qd["queue_id"])
+                cur_qids.add(qid)
+                qx, qy = float(qd["door_xy"][0]), float(qd["door_xy"][1])
+                q_cyl = Marker()
+                q_cyl.header.stamp = now
+                q_cyl.header.frame_id = "map"
+                q_cyl.ns = "explore_deferred_doors"
+                q_cyl.id = qid * 2
+                q_cyl.type = Marker.CYLINDER
+                q_cyl.action = Marker.ADD
+                q_cyl.pose.position.x, q_cyl.pose.position.y, q_cyl.pose.position.z = qx, qy, 0.28
+                q_cyl.pose.orientation.w = 1.0
+                q_cyl.scale.x, q_cyl.scale.y, q_cyl.scale.z = 0.45, 0.45, 0.56
+                q_cyl.color.r, q_cyl.color.g, q_cyl.color.b, q_cyl.color.a = 0.66, 0.33, 0.97, 0.80
+                arr.markers.append(q_cyl)
+
+                q_txt = Marker()
+                q_txt.header.stamp = now
+                q_txt.header.frame_id = "map"
+                q_txt.ns = "explore_deferred_doors"
+                q_txt.id = qid * 2 + 1
+                q_txt.type = Marker.TEXT_VIEW_FACING
+                q_txt.action = Marker.ADD
+                q_txt.pose.position.x, q_txt.pose.position.y, q_txt.pose.position.z = qx, qy, 0.88
+                q_txt.pose.orientation.w = 1.0
+                q_txt.scale.z = 0.24
+                q_txt.color.r, q_txt.color.g, q_txt.color.b, q_txt.color.a = 0.85, 0.65, 1.0, 1.0
+                q_txt.text = f"GAP #{qid}"
+                arr.markers.append(q_txt)
+
+            for stale_qid in sorted(self._prev_deferred_marker_ids - cur_qids):
+                for mid in (stale_qid * 2, stale_qid * 2 + 1):
+                    dm = Marker()
+                    dm.header.stamp = now
+                    dm.header.frame_id = "map"
+                    dm.ns = "explore_deferred_doors"
+                    dm.id = mid
+                    dm.action = Marker.DELETE
+                    arr.markers.append(dm)
+            self._prev_deferred_marker_ids = cur_qids
+
+            # 4. Live explorer state badge floating above Go2
+            phase_prefix = ""
+            if self._explore_strategy == "two_phase":
+                phase_tag = {"MACRO_EXPLORE": "MACRO", "GAP_EXPLOIT": "EXPLOIT", "LOOP_RETURN": "RETURN"}.get(cur_phase, cur_phase)
+                phase_prefix = f"[{phase_tag}] "
             st_m = Marker()
             st_m.header.stamp = now
             st_m.header.frame_id = "map"
@@ -2148,7 +2854,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             st_m.pose.orientation.w = 1.0
             st_m.scale.z = 0.20
             st_m.color.r, st_m.color.g, st_m.color.b, st_m.color.a = 1.0, 1.0, 1.0, 0.95
-            st_m.text = f"[{state_lbl}]"
+            st_m.text = f"{phase_prefix}[{state_lbl}]"
             arr.markers.append(st_m)
             if sub_exp:
                 self.pub_explore_markers.publish(arr)
@@ -2182,12 +2888,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 self._publish_twist(0.0, 0.0)
                 return
 
-            if not self._loop_return_active and not self._loop_closed and self._max_dist_from_start >= args.loop_return_dist:
-                if elapsed_total >= 0.80 * args.max_duration_sec:
-                    with self._lock:
-                        self._loop_return_active = True
-                        self._active_open_door = None
-                    self.get_logger().info("[EXPLORE] 80% time budget reached — returning to start for global loop closure!")
+            if self._explore_strategy != "two_phase":
+                if not self._loop_return_active and not self._loop_closed and self._max_dist_from_start >= args.loop_return_dist:
+                    if elapsed_total >= 0.80 * args.max_duration_sec:
+                        with self._lock:
+                            self._loop_return_active = True
+                            self._active_open_door = None
+                        self.get_logger().info("[EXPLORE] 80% time budget reached — returning to start for global loop closure!")
 
             with self._lock:
                 sectors = smooth_lidar_sectors(list(self._sector_hist))
@@ -2213,6 +2920,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return
 
             pose = self._get_robot_pose()
+            if self._explore_strategy == "two_phase":
+                with self._lock:
+                    m_phase = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
+                self._update_explore_phase(pose, m_phase, now_mono)
+                with self._lock:
+                    loop_ret = self._loop_return_active
+                    active_door = dict(self._active_open_door) if self._active_open_door else None
             front_m = _sector_val(sectors, "front", 9.9)
             vlm_g = extract_vlm_guidance(vlm_scene, now_unix=now_unix)
 
@@ -2287,17 +3001,47 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 doorway_gap["narrow_front_m"] = round(med_narrow, 3)
                 with self._lock:
                     vc_snap = dict(self._visit_counts)
+                ll_min_depth = MACRO_CORRIDOR_MIN_RAY_M if (self._explore_strategy == "two_phase" and self._explore_phase == "MACRO_EXPLORE") else 2.2
                 ll_res = find_longest_clear_lidar_bearing(
                     r_list,
                     amin,
                     ainc,
                     robot_xy_yaw=pose,
                     visit_counts=vc_snap,
+                    min_deep_depth_m=ll_min_depth,
                     range_min=rmin,
                     range_max=rmax,
                 )
                 if ll_res is not None:
                     long_lidar_b = ll_res[0]
+
+                # Approach-time LiDAR re-validation for popped GAP_EXPLOIT doors (within 2.0m of approach_xy)
+                if (
+                    self._explore_strategy == "two_phase"
+                    and active_door is not None
+                    and active_door.get("queue_id") is not None
+                    and open_door_b is not None
+                    and abs(open_door_b) <= 0.45
+                ):
+                    app_xy = active_door.get("approach_xy") or active_door["door_xy"]
+                    if math.hypot(pose[0] - float(app_xy[0]), pose[1] - float(app_xy[1])) <= 2.0:
+                        if (not doorway_gap.get("gap_found")) and float(doorway_gap.get("narrow_front_m", 6.0)) < 0.90:
+                            self._active_door_approach_blocked_ticks += 1
+                            if self._active_door_approach_blocked_ticks >= 3:
+                                ev = self._deferred_doors.mark_failed(int(active_door["queue_id"]), "lidar_blocked")
+                                if ev is not None:
+                                    self._log_explorer_event(ev)
+                                self.get_logger().info(
+                                    f"[EXPLORE/EXPLOIT] GAP #{active_door['queue_id']} blocked on LiDAR approach — skipping!"
+                                )
+                                with self._lock:
+                                    self._active_open_door = None
+                                self._door_commit.reset()
+                                active_door = None
+                                open_door_b = None
+                                self._active_door_approach_blocked_ticks = 0
+                        else:
+                            self._active_door_approach_blocked_ticks = 0
 
             # Single-tick precedence:
             # 1. Hard Safety Shields -> 2. Geometric Doorway Commit-Box -> 3. Furniture Guard -> 4. Tactical Command
@@ -2347,6 +3091,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     commit_past_threshold = bool(in_door_commit and s_along > 0.0)
                     if c_out.startswith("safety_abort:"):
                         self._door_safety_abort_counts[d_key] = self._door_commit.safety_aborts
+                        if self._explore_strategy == "two_phase" and active_door.get("queue_id") is not None:
+                            _, ev = self._deferred_doors.record_safety_abort(
+                                int(active_door["queue_id"]), c_out.split(":", 1)[1], now_mono
+                            )
+                            if ev is not None:
+                                self._log_explorer_event(ev)
                         with self._lock:
                             if self._door_commit.safety_aborts >= MAX_SAFETY_ABORTS_PER_DOOR_COUNT:
                                 self._entered_door_xys.append(d_xy)
@@ -2356,6 +3106,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         active_door = None
                         open_door_b = None
                     elif c_out in ("reclassified_closed", "timeout_stall", "timeout_max"):
+                        if self._explore_strategy == "two_phase" and active_door.get("queue_id") is not None:
+                            _, ev = self._deferred_doors.record_attempt_failure(
+                                int(active_door["queue_id"]), c_out, now_mono
+                            )
+                            if ev is not None:
+                                self._log_explorer_event(ev)
                         with self._lock:
                             if c_out == "reclassified_closed":
                                 self._entered_door_xys.append(d_xy)
@@ -2365,6 +3121,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         active_door = None
                         open_door_b = None
                     elif c_out == "crossed":
+                        if self._explore_strategy == "two_phase" and active_door.get("queue_id") is not None:
+                            ev = self._deferred_doors.mark_entered(int(active_door["queue_id"]))
+                            if ev is not None:
+                                self._log_explorer_event(ev)
+                            self._active_door_room_start_mono = now_mono
                         with self._lock:
                             self._entered_door_xys.append(d_xy)
                             self._active_open_door = None

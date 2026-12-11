@@ -28,6 +28,11 @@
           "colorMode": "map",
           "alpha": 0.85
         },
+        "/go2/fused_map": {
+          "visible": true,
+          "colorMode": "map",
+          "alpha": 0.90
+        },
         "/scan": {
           "visible": true,
           "colorMode": "flat",

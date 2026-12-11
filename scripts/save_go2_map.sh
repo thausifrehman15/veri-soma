@@ -23,12 +23,24 @@ export CYCLONEDDS_URI="<CycloneDDS><Domain><General><Interfaces><NetworkInterfac
 mkdir -p "${REPO_ROOT}/maps"
 MAP_PREFIX="${REPO_ROOT}/maps/${MAP_NAME}"
 
-echo "Saving SLAM map to ${MAP_PREFIX}.yaml and ${MAP_PREFIX}.pgm..."
+echo "Saving raw LiDAR SLAM map to ${MAP_PREFIX}.yaml and ${MAP_PREFIX}.pgm..."
 ros2 run nav2_map_server map_saver_cli -f "${MAP_PREFIX}" --ros-args -p save_map_timeout:=10.0
+
+if ros2 topic list 2>/dev/null | grep -qx "/go2/fused_map"; then
+    echo "Saving LiDAR+VLM fused map to ${MAP_PREFIX}_fused.yaml and ${MAP_PREFIX}_fused.pgm..."
+    ros2 run nav2_map_server map_saver_cli -t /go2/fused_map -f "${MAP_PREFIX}_fused" --ros-args -p save_map_timeout:=5.0 || true
+fi
 
 echo ""
 echo "Map saved:"
-ls -lh "${MAP_PREFIX}.yaml" "${MAP_PREFIX}.pgm"
+ls -lh "${MAP_PREFIX}.yaml" "${MAP_PREFIX}.pgm" "${MAP_PREFIX}_fused.yaml" "${MAP_PREFIX}_fused.pgm" 2>/dev/null || ls -lh "${MAP_PREFIX}.yaml" "${MAP_PREFIX}.pgm"
+
+echo ""
+python3 "${REPO_ROOT}/scripts/finalize_run_logs.py" \
+    --map-name "${MAP_NAME}" \
+    --out-root "${REPO_ROOT}/logs/saved_runs" \
+    --semantic-yaml "${REPO_ROOT}/maps/semantic_map.yaml" \
+    --stations-yaml "${REPO_ROOT}/maps/stations.yaml" || true
 
 if [ -f "${REPO_ROOT}/maps/stations.yaml" ]; then
     echo ""

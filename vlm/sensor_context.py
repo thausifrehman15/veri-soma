@@ -340,6 +340,35 @@ def project_vlm_object_to_map(
     return round(mx, 3), round(my, 3), round(dist_m, 3), src
 
 
+def _lookup_lidar_opening_depth(
+    bearing_rad: float,
+    scan_ranges: Sequence[float],
+    angle_min: float = -math.pi,
+    angle_inc: float = (2.0 * math.pi) / 360.0,
+    window_rad: float = math.radians(5.0),
+    range_min: float = 0.25,
+    range_max: float = 12.0,
+) -> Optional[float]:
+    """Return 75th-percentile LiDAR depth in +/-window_rad (treats inf/beyond-max as 6.0m clear opening)."""
+    if not scan_ranges:
+        return None
+    rng = np.asarray(scan_ranges, dtype=np.float32)
+    n = rng.size
+    angles = float(angle_min) + np.arange(n, dtype=np.float32) * float(angle_inc)
+    diff = np.abs(np.arctan2(np.sin(angles - float(bearing_rad)), np.cos(angles - float(bearing_rad))))
+    in_cone = diff <= float(window_rad)
+    if not np.any(in_cone):
+        return None
+    vals = rng[in_cone]
+    valid = np.isfinite(vals) & (vals >= float(range_min)) & (vals <= float(range_max))
+    open_inf = (~np.isfinite(vals)) | (vals > float(range_max))
+    eff = np.where(valid, vals, np.where(open_inf, 6.0, np.nan))
+    eff = eff[np.isfinite(eff)]
+    if eff.size == 0:
+        return None
+    return round(float(np.percentile(eff, 75.0)), 3)
+
+
 def resolve_door_open_state(
     label: str,
     vlm_state: str,
@@ -351,19 +380,43 @@ def resolve_door_open_state(
     hfov_rad: float = GO2_CAMERA_HFOV_RAD,
 ) -> str:
     """Fuse VLM visual door state ('open'|'closed') with 2D LiDAR depth through the doorway."""
+    if "glass" in (label or "").lower():
+        return "closed"
     st = (vlm_state or "").strip().lower()
     if st in ("open", "opened", "ajar"):
         return "open"
+
+    xc = max(0.0, min(1.0, float(x_norm)))
+    bearing_cam = (0.5 - xc) * float(hfov_rad)
+    est_d = float(approx_dist_m) if (approx_dist_m is not None and math.isfinite(float(approx_dist_m))) else 2.0
+
     if st in ("closed", "shut"):
-        return "closed"
-    if "glass" in (label or "").lower():
+        # Close-up VLM frames can see a swung-open wooden door leaf and mislabel an OPEN doorway as 'closed'.
+        # However, a recessed CLOSED door in a narrow corridor can have closer corridor side walls (~1.0m) while the
+        # closed door slab sits at ~2.0-2.6m! Therefore ONLY override VLM 'closed' -> 'open' when LiDAR shoots DEEP
+        # (>=3.2m AND >=1.4m past est_d, or >=4.0m close-up) past closer left & right doorframe jambs!
+        if scan_ranges:
+            opening_d = _lookup_lidar_opening_depth(bearing_cam, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
+            if opening_d is not None and opening_d >= 3.2:
+                jamb_degs = (14.0, 24.0, 34.0, 44.0) if opening_d >= 4.0 else (14.0, 24.0, 34.0)
+                left_flanks = [
+                    f for deg in jamb_degs
+                    for f in (lookup_lidar_range_at_bearing(bearing_cam + math.radians(deg), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0)),)
+                    if f is not None
+                ]
+                right_flanks = [
+                    f for deg in jamb_degs
+                    for f in (lookup_lidar_range_at_bearing(bearing_cam - math.radians(deg), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0)),)
+                    if f is not None
+                ]
+                has_left_jamb = any(f <= max(est_d + 0.95, 3.2) and (opening_d - f) >= 0.75 for f in left_flanks)
+                has_right_jamb = any(f <= max(est_d + 0.95, 3.2) and (opening_d - f) >= 0.75 for f in right_flanks)
+                if has_left_jamb and has_right_jamb and (opening_d > (est_d + 1.40) or (est_d <= 1.6 and opening_d >= 4.0)):
+                    return "open"
         return "closed"
 
     # Fallback when VLM omits state: if LiDAR ray shoots >1.0m past expected doorframe (or inf), doorway is open!
-    xc = max(0.0, min(1.0, float(x_norm)))
-    bearing_cam = (0.5 - xc) * float(hfov_rad)
     lidar_r = lookup_lidar_range_at_bearing(bearing_cam, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
-    est_d = float(approx_dist_m) if (approx_dist_m is not None and math.isfinite(float(approx_dist_m))) else 2.0
     if lidar_r is None or lidar_r > (est_d + 1.0):
         return "open"
     return "closed"
@@ -396,7 +449,8 @@ def verify_and_filter_vlm_objects(
             est_d = float(obj.get("approx_dist_m", 2.0) or 2.0)
         except (TypeError, ValueError):
             continue
-        if conf < min_conf or est_d > (max_dist_m + 0.6) or est_d < 0.25:
+        limit_d = max(max_dist_m, 5.5) if lbl in ("door", "glass_door") else max_dist_m
+        if conf < min_conf or est_d > (limit_d + 0.6) or est_d < 0.25:
             continue
         item = dict(obj)
         item["label"] = lbl
@@ -432,25 +486,50 @@ def verify_and_filter_vlm_objects(
             if lbl == "glass_door":
                 verified.append(c)
                 continue
-            d_state = resolve_door_open_state(lbl, str(c.get("state", "")), xn, est_d, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
-            c["state"] = d_state
-            if d_state == "closed":
-                # A closed door must lie on a continuous wall surface within max_dist_m (not empty space or isolated tiny clutter)
-                if lidar_r is None or lidar_r > max_dist_m:
+            is_grounded_qwen3 = isinstance(c.get("bbox_1000"), (list, tuple)) and len(c.get("bbox_1000")) == 4
+            max_door_d = max(max_dist_m, 5.5)
+            orig_vlm_state = str(c.get("state", "")).strip().lower()
+            if orig_vlm_state in ("closed", "shut") and is_grounded_qwen3:
+                bx1, by1, bx2, by2 = [float(v) for v in c["bbox_1000"][:4]]
+                bw, bh = bx2 - bx1, by2 - by1
+                if bh < 260.0 or by1 > 460.0 or bw > 680.0:
                     continue
-                has_wall_continuity = (flank_l is not None and abs(flank_l - lidar_r) <= 0.55) or (
-                    flank_r is not None and abs(flank_r - lidar_r) <= 0.55
-                )
+            d_state = resolve_door_open_state(lbl, orig_vlm_state, xn, est_d, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
+            c["state"] = d_state
+            if orig_vlm_state in ("closed", "shut") and d_state == "open":
+                c["door_state_override"] = "vlm_closed_lidar_open"
+            flank_l2 = lookup_lidar_range_at_bearing(bearing + math.radians(24.0), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0))
+            flank_r2 = lookup_lidar_range_at_bearing(bearing - math.radians(24.0), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0))
+            flanks = [f for f in (flank_l, flank_r, flank_l2, flank_r2) if f is not None]
+            if d_state == "closed":
+                # A closed door must lie on a real wall surface AND have plausible room-door proportions (not a low cabinet or blank full wall)
+                if lidar_r is None or lidar_r > max_door_d:
+                    continue
+                if is_grounded_qwen3:
+                    bx1, by1, bx2, by2 = [float(v) for v in c["bbox_1000"][:4]]
+                    bw, bh = bx2 - bx1, by2 - by1
+                    if bh < 260.0 or by1 > 460.0 or bw > 680.0:
+                        continue
+                wall_tol = 1.15 if is_grounded_qwen3 else 0.55
+                has_wall_continuity = any(abs(f - lidar_r) <= wall_tol for f in flanks)
                 if not has_wall_continuity:
                     continue
             else:
-                # An open doorway must have depth opening AND at least one closer flanking doorframe wall
-                opening_d = 6.0 if lidar_r is None else lidar_r
-                if opening_d < 1.6:
+                # Strict VLM + LiDAR mutual agreement: an open door MUST have navigable LiDAR depth ahead AND flanking doorframe walls!
+                # Use 75th-percentile opening depth + wider +-44/54 deg flanks so close-up (0.5-1.3m) open doors aren't rejected!
+                opening_d = _lookup_lidar_opening_depth(bearing, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
+                if opening_d is None:
+                    opening_d = 6.0 if lidar_r is None else lidar_r
+                if opening_d < 1.5:
                     continue
-                has_doorframe = (flank_l is not None and flank_l <= max_dist_m and (opening_d - flank_l) >= 0.45) or (
-                    flank_r is not None and flank_r <= max_dist_m and (opening_d - flank_r) >= 0.45
-                )
+                wide_flanks = [
+                    f for deg in (34.0, 44.0, 54.0)
+                    for sgn in (1.0, -1.0)
+                    for f in (lookup_lidar_range_at_bearing(bearing + sgn * math.radians(deg), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0)),)
+                    if f is not None
+                ]
+                open_flanks = flanks + wide_flanks
+                has_doorframe = any(f <= max_door_d and (opening_d - f) >= 0.35 for f in open_flanks)
                 if not has_doorframe:
                     continue
             verified.append(c)

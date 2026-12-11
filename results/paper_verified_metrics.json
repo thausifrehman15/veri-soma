@@ -1,0 +1,489 @@
+{
+  "prefilter_baseline_audit": {
+    "source": "maps/semantic_map.yaml.bak",
+    "static_landmarks": 38,
+    "single_shot_landmarks": 24,
+    "single_shot_pct": 63.2,
+    "doors_total": 9,
+    "single_shot_doors": 7,
+    "stacked_bearing_pairs_lt5cm": 3,
+    "temporary_landmarks": 0,
+    "hazard_zones": 1,
+    "pathways": 0,
+    "total_pathway_length_m": 0.0,
+    "labels": {
+      "door[closed]": 6,
+      "plant": 6,
+      "sign": 4,
+      "desk": 8,
+      "chair": 9,
+      "door[open]": 3,
+      "table": 2
+    }
+  },
+  "stage1_autonomous_trials": [
+    {
+      "trial": "Trial 1",
+      "run_dir": "logs/saved_runs/20261202_132126_office",
+      "duration_sec": 791.3,
+      "distance_m": 79.91,
+      "max_reach_m": 17.51,
+      "loop_end_to_start_m": 1.58,
+      "avg_speed_mps": 0.101,
+      "free_area_m2": 95.47,
+      "fused_area_m2": 115.0,
+      "vlm_queries": 139,
+      "vlm_latency_median_ms": 3198.8,
+      "vlm_latency_p95_ms": 4093.1,
+      "confirmed_detections": 146,
+      "lidar_rejected": 273,
+      "raw_proposals": 419,
+      "rejection_rate_pct": 65.2,
+      "person_detections_omitted_from_map": 35,
+      "static_landmarks": 8,
+      "single_shot_landmarks": 2,
+      "single_shot_pct": 25.0,
+      "stacked_bearing_pairs": 0,
+      "temporary_landmarks": 0,
+      "hazard_zones": 0,
+      "pathways": 16,
+      "total_pathway_length_m": 149.0,
+      "aruco_stations": 3,
+      "front_min_m": 0.452,
+      "front_mean_m": 1.425,
+      "tilt_p95_deg": 2.96,
+      "tilt_max_deg": 6.23,
+      "imu_slip_samples": 0,
+      "explorer_cycles": 743,
+      "vlm_furniture_avoid_cycles": 26,
+      "lidar_avoid_cycles": 75,
+      "open_door_cycles": 19,
+      "loop_return_cycles": 61,
+      "await_vlm_cycles": 282,
+      "person_yield_cycles": 0,
+      "labels": {
+        "table": 6,
+        "door[open]": 1,
+        "door[closed]": 1
+      }
+    },
+    {
+      "trial": "Trial 2",
+      "run_dir": "logs/saved_runs/20261202_140639_office_v2",
+      "duration_sec": 607.3,
+      "distance_m": 50.65,
+      "max_reach_m": 18.58,
+      "loop_end_to_start_m": 1.7,
+      "avg_speed_mps": 0.083,
+      "free_area_m2": 86.34,
+      "fused_area_m2": null,
+      "vlm_queries": 124,
+      "vlm_latency_median_ms": 3253.6,
+      "vlm_latency_p95_ms": 5684.6,
+      "confirmed_detections": 156,
+      "lidar_rejected": 237,
+      "raw_proposals": 393,
+      "rejection_rate_pct": 60.3,
+      "person_detections_omitted_from_map": 30,
+      "static_landmarks": 9,
+      "single_shot_landmarks": 0,
+      "single_shot_pct": 0.0,
+      "stacked_bearing_pairs": 0,
+      "temporary_landmarks": 4,
+      "hazard_zones": 0,
+      "pathways": 15,
+      "total_pathway_length_m": 133.78,
+      "aruco_stations": 2,
+      "front_min_m": 0.454,
+      "front_mean_m": 1.454,
+      "tilt_p95_deg": 3.73,
+      "tilt_max_deg": 6.24,
+      "imu_slip_samples": 0,
+      "explorer_cycles": 786,
+      "vlm_furniture_avoid_cycles": 9,
+      "lidar_avoid_cycles": 84,
+      "open_door_cycles": 323,
+      "loop_return_cycles": 58,
+      "await_vlm_cycles": 264,
+      "person_yield_cycles": 6,
+      "labels": {
+        "table": 8,
+        "door[closed]": 1
+      }
+    },
+    {
+      "trial": "Trial 3",
+      "run_dir": "logs/saved_runs/20261202_185350_office_v3",
+      "duration_sec": 655.3,
+      "distance_m": 67.39,
+      "max_reach_m": 20.26,
+      "loop_end_to_start_m": 3.06,
+      "avg_speed_mps": 0.103,
+      "free_area_m2": 90.84,
+      "fused_area_m2": 104.66,
+      "vlm_queries": 98,
+      "vlm_latency_median_ms": 3423.2,
+      "vlm_latency_p95_ms": 8531.8,
+      "confirmed_detections": 109,
+      "lidar_rejected": 137,
+      "raw_proposals": 246,
+      "rejection_rate_pct": 55.7,
+      "person_detections_omitted_from_map": 8,
+      "static_landmarks": 8,
+      "single_shot_landmarks": 0,
+      "single_shot_pct": 0.0,
+      "stacked_bearing_pairs": 0,
+      "temporary_landmarks": 2,
+      "hazard_zones": 1,
+      "pathways": 12,
+      "total_pathway_length_m": 114.43,
+      "aruco_stations": 3,
+      "front_min_m": 0.487,
+      "front_mean_m": 1.454,
+      "tilt_p95_deg": 5.21,
+      "tilt_max_deg": 7.39,
+      "imu_slip_samples": 0,
+      "explorer_cycles": 836,
+      "vlm_furniture_avoid_cycles": 82,
+      "lidar_avoid_cycles": 77,
+      "open_door_cycles": 87,
+      "loop_return_cycles": 74,
+      "await_vlm_cycles": 164,
+      "person_yield_cycles": 0,
+      "labels": {
+        "table": 6,
+        "door[closed]": 2
+      }
+    }
+  ],
+  "stage1_aggregate": {
+    "num_trials": 3,
+    "total_duration_sec": 2053.9,
+    "total_duration_min": 34.2,
+    "total_distance_m": 197.95,
+    "max_reach_m": 20.26,
+    "total_vlm_queries": 361,
+    "vlm_latency_median_ms": 3245.9,
+    "vlm_latency_p95_ms": 6537.5,
+    "total_confirmed_detections": 411,
+    "total_lidar_rejected": 647,
+    "total_raw_proposals": 1058,
+    "overall_rejection_rate_pct": 61.2,
+    "total_person_detections_omitted_from_map": 73,
+    "total_static_landmarks": 25,
+    "total_single_shot_landmarks": 2,
+    "overall_single_shot_pct": 8.0,
+    "trials_2_3_single_shot_landmarks": 0,
+    "trials_2_3_static_landmarks": 17,
+    "trials_2_3_single_shot_pct": 0.0,
+    "total_stacked_bearing_pairs": 0,
+    "min_front_clearance_m": 0.452,
+    "mean_front_clearance_m": 1.443,
+    "tilt_p95_deg": 3.9,
+    "tilt_max_deg": 7.39,
+    "collisions": 0,
+    "unsafe_tilts_ge_15deg": 0,
+    "total_explorer_cycles": 2365,
+    "explorer_behavior_totals": {
+      "await_vlm": 710,
+      "open_door_traverse": 429,
+      "lidar_avoid": 236,
+      "vlm_furniture_avoid": 117,
+      "loop_return": 193,
+      "person_yield": 6
+    },
+    "live_cognitive_telemetry": {
+      "samples": 361,
+      "u_imu_mean": 0.1086,
+      "u_imu_p95": 0.2892,
+      "u_geo_mean": 0.143,
+      "u_geo_p95": 0.1375,
+      "u_sem_mean": 0.1212,
+      "disagreement_mean": 0.147,
+      "disagreement_p95": 0.3294,
+      "risk_mean": 0.017,
+      "risk_p95": 0.0422,
+      "w_imu_mean": 0.299,
+      "w_lidar_mean": 0.402,
+      "w_vlm_mean": 0.299
+    }
+  },
+  "stage2_lifelong_map_audit": {
+    "source": "maps/semantic_map.yaml",
+    "static_landmarks": 9,
+    "single_shot_landmarks": 0,
+    "single_shot_pct": 0.0,
+    "doors_total": 2,
+    "single_shot_doors": 0,
+    "stacked_bearing_pairs_lt5cm": 0,
+    "temporary_landmarks": 0,
+    "hazard_zones": 2,
+    "pathways": 16,
+    "total_pathway_length_m": 169.88,
+    "labels": {
+      "table": 7,
+      "door[closed]": 1,
+      "door[open]": 1
+    }
+  },
+  "stage2_missions": {
+    "source": "logs/mission_log.jsonl",
+    "total_missions_logged": 5,
+    "nav2_dispatched": 6,
+    "nav2_arrived": 6,
+    "nav2_success_pct": 100.0,
+    "nav2_wilson_ci95_pct": [
+      61.0,
+      100.0
+    ],
+    "nav2_max_leg_m": 12.44,
+    "nav2_mean_goal_err_m": 0.17,
+    "relative_teleop_started": 4,
+    "relative_teleop_completed": 4,
+    "relative_teleop_success_pct": 100.0,
+    "relative_teleop_wilson_ci95_pct": [
+      51.0,
+      100.0
+    ],
+    "visual_search_localizations": 2,
+    "visual_search_wilson_ci95_pct": [
+      34.2,
+      100.0
+    ],
+    "hitl_card": {
+      "card_id": "97f7d0c9",
+      "decision": "approve",
+      "blocked_goal": "home_station",
+      "operator_response_sec": 3.22
+    },
+    "nav2_legs": [
+      {
+        "label": "home_station",
+        "start_xy": [
+          2.66,
+          6.21
+        ],
+        "end_xy": [
+          0.6,
+          -6.06
+        ],
+        "target_xy": [
+          0.51,
+          -6.19
+        ],
+        "straight_dist_m": 12.44,
+        "goal_err_m": 0.16,
+        "duration_sec": 23.3
+      },
+      {
+        "label": "nearest standing person",
+        "start_xy": [
+          0.41,
+          -6.32
+        ],
+        "end_xy": [
+          0.05,
+          -6.06
+        ],
+        "target_xy": [
+          -0.12,
+          -5.93
+        ],
+        "straight_dist_m": 0.45,
+        "goal_err_m": 0.21,
+        "duration_sec": 1.1
+      },
+      {
+        "label": "closed door (#1, id=11)",
+        "start_xy": [
+          -0.11,
+          -6.08
+        ],
+        "end_xy": [
+          3.59,
+          2.12
+        ],
+        "target_xy": [
+          3.82,
+          2.08
+        ],
+        "straight_dist_m": 9.0,
+        "goal_err_m": 0.24,
+        "duration_sec": 19.4
+      },
+      {
+        "label": "home_station",
+        "start_xy": [
+          3.56,
+          2.17
+        ],
+        "end_xy": [
+          0.58,
+          -6.07
+        ],
+        "target_xy": [
+          0.51,
+          -6.19
+        ],
+        "straight_dist_m": 8.76,
+        "goal_err_m": 0.14,
+        "duration_sec": 20.6
+      },
+      {
+        "label": "home_station",
+        "start_xy": [
+          0.61,
+          -6.25
+        ],
+        "end_xy": [
+          0.66,
+          -6.27
+        ],
+        "target_xy": [
+          0.51,
+          -6.19
+        ],
+        "straight_dist_m": 0.05,
+        "goal_err_m": 0.17,
+        "duration_sec": 2.0
+      },
+      {
+        "label": "nearest standing person",
+        "start_xy": [
+          0.3,
+          -6.86
+        ],
+        "end_xy": [
+          0.3,
+          -6.86
+        ],
+        "target_xy": [
+          0.34,
+          -6.78
+        ],
+        "straight_dist_m": 0.0,
+        "goal_err_m": 0.1,
+        "duration_sec": 0.1
+      }
+    ],
+    "relative_moves": [
+      {
+        "label": "rotate around 180deg",
+        "cmd_dx_m": 0.0,
+        "cmd_dyaw_deg": 180.0,
+        "actual_dist_m": 0.31,
+        "actual_dyaw_deg": 175.8,
+        "duration_sec": 10.4,
+        "outcome": "completed"
+      },
+      {
+        "label": "rotate right 90deg",
+        "cmd_dx_m": 0.0,
+        "cmd_dyaw_deg": -90.0,
+        "actual_dist_m": 0.09,
+        "actual_dyaw_deg": -87.3,
+        "duration_sec": 3.9,
+        "outcome": "completed"
+      },
+      {
+        "label": "rotate right 90deg",
+        "cmd_dx_m": 0.0,
+        "cmd_dyaw_deg": -90.0,
+        "actual_dist_m": 0.05,
+        "actual_dyaw_deg": -86.1,
+        "duration_sec": 4.2,
+        "outcome": "completed"
+      },
+      {
+        "label": "move forward 0.80m",
+        "cmd_dx_m": 0.8,
+        "cmd_dyaw_deg": 0.0,
+        "actual_dist_m": 0.76,
+        "actual_dyaw_deg": -2.2,
+        "duration_sec": 3.9,
+        "outcome": "completed"
+      }
+    ],
+    "visual_search_events": [
+      {
+        "target": "standing person",
+        "map_xy": [
+          -1.043,
+          -5.241
+        ],
+        "dist_m": 1.81
+      },
+      {
+        "target": "standing person",
+        "map_xy": [
+          -0.417,
+          -7.548
+        ],
+        "dist_m": 0.95
+      }
+    ]
+  },
+  "synthetic_benchmark": {
+    "ablation": {
+      "lidar_only": {
+        "safety_violation_rate": 0.32,
+        "blur_hallucination_reject_rate": 1.0,
+        "vlm_wake_rate_pct": 0.0,
+        "appropriate_reliance_f1": 0.0,
+        "ece": 0.27,
+        "mean_reward": 0.0984
+      },
+      "always_on_uncalibrated_vlm": {
+        "safety_violation_rate": 0.1829,
+        "blur_hallucination_reject_rate": 0.0,
+        "vlm_wake_rate_pct": 100.0,
+        "appropriate_reliance_f1": 0.5376,
+        "ece": 0.10143,
+        "mean_reward": 0.4281
+      },
+      "heuristic_imu_gate": {
+        "safety_violation_rate": 0.1257,
+        "blur_hallucination_reject_rate": 1.0,
+        "vlm_wake_rate_pct": 24.0,
+        "appropriate_reliance_f1": 0.7527,
+        "ece": 0.23072,
+        "mean_reward": 0.6701
+      },
+      "soma_fuse": {
+        "safety_violation_rate": 0.0771,
+        "blur_hallucination_reject_rate": 1.0,
+        "vlm_wake_rate_pct": 16.0,
+        "appropriate_reliance_f1": 0.7061,
+        "ece": 0.11109,
+        "mean_reward": 0.6255
+      }
+    },
+    "world_model": {
+      "train_samples": 840,
+      "val_samples": 210,
+      "num_parameters": 22966,
+      "val_risk_accuracy": 0.8714,
+      "val_brier_score": 0.0902,
+      "val_disagreement_mae": 0.1547,
+      "ece_before_temp_scaling": 0.13877,
+      "ece_after_temp_scaling": 0.14719,
+      "learned_temperature": 1.1296,
+      "train_elapsed_sec": 52.87
+    },
+    "oversight_policy": {
+      "train_transitions": 5040,
+      "val_mean_reward_cql_dqn": 0.6001,
+      "val_mean_reward_linucb": 0.6983,
+      "val_mean_reward_naive_continue": 0.5879,
+      "val_action_distribution": {
+        "CONTINUE_AUTONOMOUS": 108,
+        "SLOW_CAUTIOUS": 21,
+        "WAKE_VLM_VERIFY": 0,
+        "ACTIVE_LOOK_AROUND": 4,
+        "ESCALATE_TO_HUMAN": 77,
+        "SAFE_HOLD": 0
+      },
+      "train_elapsed_sec": 24.67
+    }
+  }
+}

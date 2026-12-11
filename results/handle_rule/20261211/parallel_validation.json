@@ -1,0 +1,272 @@
+{
+  "saved_cases": [
+    {
+      "id": "user_glass_closed",
+      "sha256": "b80c0a72412fb9351c2b22906b2c508e65f5246f4d756f7ffc4a1e3901e6b556",
+      "expected_state": "closed",
+      "kind": "calibration_far",
+      "state": "closed",
+      "input_mode": "injected_false_open_regression",
+      "cpu_work_ms": 5.289,
+      "main_thread_apply_median_ms": 0.24435199975414434,
+      "metadata": {
+        "method": "cpu_joined_handle_pair_reference_match",
+        "scope": "calibrated_round_double_door_handles",
+        "added_vlm_requests": 0,
+        "changed_count": 1,
+        "navigation_valid": false,
+        "records": [
+          {
+            "index": 0,
+            "pair_similarity": 0.970160722732544,
+            "half_similarities": [
+              0.9712345004081726,
+              0.9710005521774292
+            ],
+            "profile": "round_pair_far",
+            "reference_image_sha256": "b80c0a72412fb9351c2b22906b2c508e65f5246f4d756f7ffc4a1e3901e6b556",
+            "matched_region_normalized": [
+              0.42083333333333334,
+              0.14074074074074075,
+              0.5375,
+              0.31851851851851853
+            ],
+            "matched": true,
+            "reason": "joined_handle_pair"
+          }
+        ],
+        "input_sha256": "b80c0a72412fb9351c2b22906b2c508e65f5246f4d756f7ffc4a1e3901e6b556",
+        "waited_for_cpu": false,
+        "status": "checked",
+        "cache_hit": false,
+        "processing_ms": 5.289,
+        "door_checks": [
+          {
+            "index": 0,
+            "joined_pair_in_this_entry": true
+          }
+        ]
+      },
+      "other_classes_unchanged": true,
+      "added_vlm_requests": 0
+    },
+    {
+      "id": "user_glass_closed_close_903",
+      "sha256": "b142c2b2de259e618bbee6e5b36cc7af30ff7d6a3f6c74128c858e87c06cbcce",
+      "expected_state": "closed",
+      "kind": "held_out_closed",
+      "state": "closed",
+      "input_mode": "injected_false_open_regression",
+      "cpu_work_ms": 4.989,
+      "main_thread_apply_median_ms": 0.24281600053654984,
+      "metadata": {
+        "method": "cpu_joined_handle_pair_reference_match",
+        "scope": "calibrated_round_double_door_handles",
+        "added_vlm_requests": 0,
+        "changed_count": 1,
+        "navigation_valid": false,
+        "records": [
+          {
+            "index": 0,
+            "pair_similarity": 0.9631165862083435,
+            "half_similarities": [
+              0.9679384827613831,
+              0.9587368965148926
+            ],
+            "profile": "round_pair_far",
+            "reference_image_sha256": "b80c0a72412fb9351c2b22906b2c508e65f5246f4d756f7ffc4a1e3901e6b556",
+            "matched_region_normalized": [
+              0.42083333333333334,
+              0.14074074074074075,
+              0.5375,
+              0.31851851851851853
+            ],
+            "matched": true,
+            "reason": "joined_handle_pair"
+          }
+        ],
+        "input_sha256": "b142c2b2de259e618bbee6e5b36cc7af30ff7d6a3f6c74128c858e87c06cbcce",
+        "waited_for_cpu": false,
+        "status": "checked",
+        "cache_hit": false,
+        "processing_ms": 4.989,
+        "door_checks": [
+          {
+            "index": 0,
+            "joined_pair_in_this_entry": true
+          }
+        ]
+      },
+      "other_classes_unchanged": true,
+      "added_vlm_requests": 0
+    },
+    {
+      "id": "user_glass_closed_close_1160",
+      "sha256": "7e5bbcfc4dedc805a8cf75663f2f7376fe834da35b615a845dc6929a3739cc9f",
+      "expected_state": "closed",
+      "kind": "calibration_near",
+      "state": "closed",
+      "input_mode": "injected_false_open_regression",
+      "cpu_work_ms": 14.084,
+      "main_thread_apply_median_ms": 0.2419199990981724,
+      "metadata": {
+        "method": "cpu_joined_handle_pair_reference_match",
+        "scope": "calibrated_round_double_door_handles",
+        "added_vlm_requests": 0,
+        "changed_count": 1,
+        "navigation_valid": false,
+        "records": [
+          {
+            "index": 0,
+            "pair_similarity": 0.9767851233482361,
+            "half_similarities": [
+              0.9838287234306335,
+              0.9676952362060547
+            ],
+            "profile": "round_pair_near",
+            "reference_image_sha256": "7e5bbcfc4dedc805a8cf75663f2f7376fe834da35b615a845dc6929a3739cc9f",
+            "matched_region_normalized": [
+              0.3375,
+              0.044444444444444446,
+              0.5041666666666667,
+              0.28888888888888886
+            ],
+            "matched": true,
+            "reason": "joined_handle_pair"
+          }
+        ],
+        "input_sha256": "7e5bbcfc4dedc805a8cf75663f2f7376fe834da35b615a845dc6929a3739cc9f",
+        "waited_for_cpu": false,
+        "status": "checked",
+        "cache_hit": false,
+        "processing_ms": 14.084,
+        "door_checks": [
+          {
+            "index": 0,
+            "joined_pair_in_this_entry": true
+          }
+        ]
+      },
+      "other_classes_unchanged": true,
+      "added_vlm_requests": 0
+    },
+    {
+      "id": "user_glass_open_2251",
+      "sha256": "7365a54996aaaac9df888a7258390b997938e8d3022b70575263f362c657c767",
+      "expected_state": "open",
+      "kind": "held_out_open",
+      "state": "open",
+      "input_mode": "open_prediction_preservation",
+      "cpu_work_ms": 25.817,
+      "main_thread_apply_median_ms": 0.03187199945386965,
+      "metadata": {
+        "method": "cpu_joined_handle_pair_reference_match",
+        "scope": "calibrated_round_double_door_handles",
+        "added_vlm_requests": 0,
+        "changed_count": 0,
+        "navigation_valid": false,
+        "records": [
+          {
+            "index": 0,
+            "pair_similarity": 0.7559383511543274,
+            "half_similarities": [
+              0.8143982887268066,
+              0.7158430814743042
+            ],
+            "profile": "round_pair_far",
+            "reference_image_sha256": "b80c0a72412fb9351c2b22906b2c508e65f5246f4d756f7ffc4a1e3901e6b556",
+            "matched_region_normalized": [
+              0.37083333333333335,
+              0.14814814814814814,
+              0.475,
+              0.3037037037037037
+            ],
+            "matched": false,
+            "reason": "insufficient_paired_handle_evidence"
+          }
+        ],
+        "input_sha256": "7365a54996aaaac9df888a7258390b997938e8d3022b70575263f362c657c767",
+        "waited_for_cpu": false,
+        "status": "checked",
+        "cache_hit": false,
+        "processing_ms": 25.817,
+        "door_checks": [
+          {
+            "index": 0,
+            "joined_pair_in_this_entry": false
+          }
+        ]
+      },
+      "other_classes_unchanged": true,
+      "added_vlm_requests": 0
+    }
+  ],
+  "negatives": [
+    {
+      "id": "00000478",
+      "false_activation": false,
+      "best_similarity": 0.6146041750907898
+    },
+    {
+      "id": "00002190",
+      "false_activation": false,
+      "best_similarity": 0.46248510479927063
+    },
+    {
+      "id": "00002214",
+      "false_activation": false,
+      "best_similarity": 0.49428287148475647
+    },
+    {
+      "id": "00002235",
+      "false_activation": false,
+      "best_similarity": 0.5149937272071838
+    },
+    {
+      "id": "chairs_wall",
+      "false_activation": false,
+      "best_similarity": 0.633933424949646
+    },
+    {
+      "id": "person_chair",
+      "false_activation": false,
+      "best_similarity": 0.5931393504142761
+    },
+    {
+      "id": "glass_closed",
+      "false_activation": false,
+      "best_similarity": 0.6387664079666138
+    },
+    {
+      "id": "current_open",
+      "false_activation": false,
+      "best_similarity": 0.568410336971283
+    },
+    {
+      "id": "prior_open",
+      "false_activation": false,
+      "best_similarity": 0.6821659207344055
+    },
+    {
+      "id": "prior_closed",
+      "false_activation": false,
+      "best_similarity": 0.5317088961601257
+    },
+    {
+      "id": "open_front",
+      "false_activation": false,
+      "best_similarity": 0.623139500617981
+    },
+    {
+      "id": "previous_result",
+      "false_activation": false,
+      "best_similarity": 0.5615962743759155
+    }
+  ],
+  "added_vlm_requests": 0,
+  "live_wait_for_cpu": false,
+  "calibration_image_count": 2,
+  "held_out_closed_count": 1,
+  "held_out_open_count": 1,
+  "scope": "Calibrated handle appearance; small replay set, not overall accuracy."
+}

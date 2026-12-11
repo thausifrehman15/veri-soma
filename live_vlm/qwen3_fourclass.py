@@ -10,11 +10,29 @@ SCENE_LABELS = (*LABELS, 'path')
 CLASS_IDS = {label: index for index, label in enumerate(LABELS)}
 DOOR_STATES = ('open','closed')
 DOOR_COLORS = {'open':'#22c55e','closed':'#ef4444'}
-DOOR_LABEL_STATES = {'open door':'open','closed door':'closed'}
+GLASS_DOOR_LABELS = ('open glass door','closed glass door')
+DOOR_LABEL_STATES = {'open door':'open','closed door':'closed',
+                     'open glass door':'open','closed glass door':'closed'}
 PROFILES = ('native_four', 'light_four', 'array_four', 'id_array_four', 'door_state_four', 'door_label_four', 'scene_path', 'scene_polygon')
 
 
-def grammar(profile, max_objects=4):
+def grammar(profile, max_objects=4, primary_entry=False):
+    if primary_entry:
+        if profile not in ('door_label_four','scene_path'):raise ValueError('Primary entry needs a state-label array profile')
+        lines=[line for line in grammar(profile,max_objects).splitlines() if not line.startswith('root ::=')]
+        # One complete foreground entrance, plus independent furniture/people/path.
+        # This limits door instances, not all object classes to a single row.
+        lines += ['root ::= "[" entries-'+str(max_objects)+'? "]"',
+                  'entry-door ::= "[" entry-door-label "," n "," n "," n "," n "]"',
+                  'entry-other ::= "[" entry-other-label "," n "," n "," n "," n "]"',
+                  'entry-door-label ::= '+' | '.join(json.dumps(json.dumps(s)) for s in DOOR_LABEL_STATES),
+                  'entry-other-label ::= '+' | '.join(json.dumps(json.dumps(s)) for s in ('chair','table','person',*(('path',) if profile=='scene_path' else ())))]
+        for remaining in range(1,max_objects+1):
+            suffix=' ("," entries-'+str(remaining-1)+')?' if remaining>1 else ''
+            other_suffix=' ("," others-'+str(remaining-1)+')?' if remaining>1 else ''
+            lines += ['entries-'+str(remaining)+' ::= entry-other'+suffix+' | entry-door'+other_suffix,
+                      'others-'+str(remaining)+' ::= entry-other'+other_suffix]
+        return '\n'.join(lines)+'\n'
     if profile not in PROFILES:
         raise ValueError('Unknown profile')
     if not 1 <= max_objects <= 8:
@@ -53,7 +71,7 @@ def grammar(profile, max_objects=4):
     return '\n'.join(lines) + '\n'
 
 
-def request(jpeg_b64, profile, max_objects=4, max_tokens=160):
+def request(jpeg_b64, profile, max_objects=4, max_tokens=160, primary_entry=False):
     if profile=='scene_polygon':
         payload=request(jpeg_b64,'door_label_four',max(1,min(4,max_objects-1)),max_tokens)
         payload['grammar']=grammar(profile,max_objects)
@@ -68,8 +86,8 @@ def request(jpeg_b64, profile, max_objects=4, max_tokens=160):
             'Omit path if no large clear floor region is visible. Do not infer a safe route, distance or movement.')
         return payload
     if profile=='scene_path':
-        payload=request(jpeg_b64,'door_label_four',max_objects,max_tokens)
-        payload['grammar']=grammar(profile,max_objects)
+        payload=request(jpeg_b64,'door_label_four',max_objects,max_tokens,primary_entry=primary_entry)
+        payload['grammar']=grammar(profile,max_objects,primary_entry=primary_entry)
         text=payload['messages'][0]['content'][1]
         text['text']+=(
             ' Also locate at most one path: a clearly visible unobstructed floor or walkway region in front of the camera. '
@@ -89,22 +107,30 @@ def request(jpeg_b64, profile, max_objects=4, max_tokens=160):
                   'A cabinet, appliance or window is not a room-entry door. Pictures and posters are not real people. Return [] if no allowed real object is clearly visible.'))
         if profile=='door_label_four':
             text=text.replace('Allowed singular labels are chair, table, person, door.',
-                              'Allowed labels are chair, table, person, open door, closed door.')
+                              'Allowed labels are chair, table, person, open door, closed door, open glass door, closed glass door.')
             text+=(' Recognize people, chairs and tables as well as doors; keep the correct class for each object. '
                    'Use "open door" for a visible open room entrance or swung-away door, "closed door" for a door covering its entrance. '
                    'A room door needs a doorway/frame; cabinets, drawers, worktops and furniture panels are not room doors. Surface color alone is not door evidence. '
-                   'Only a door leaf is expected to be a single solid color without complex multicolored patterns; '
-                   'this cue does not apply to people, chairs, tables or the room background visible through a genuinely open doorway.')
+                   'An opaque door leaf is usually a single solid color without complex multicolored patterns; '
+                   'this cue does not apply to people, chairs, tables, glass doors, or the room background visible through a genuinely open doorway. '
+                   'Include transparent, tinted and frosted glass room-entry doors when a door frame, handle or hinges identify a door leaf. '
+                   'Use "open glass door" or "closed glass door" for these doors. '
+                   'For a closed glass door, the glass leaf covers the entrance even when the room beyond is visible through it. '
+                   'For an open glass door, a swung-away leaf or a visible opening beside its edge exposes the entrance. '
+                   'Transparency, reflections and background clutter through glass do not by themselves mean the door is open. '
+                   'A window or fixed glass partition without door evidence is not a door. Enclose the entire visible door leaf or doorway, not only the handle.')
         if profile=='door_state_four':
             text=text.replace('Each object is [label,x1,y1,x2,y2],',
                               'Each chair, table or person is [label,x1,y1,x2,y2]. Each door is ["door",x1,y1,x2,y2,state],')
             text+=(' For each real room-entry door, state must be "open" or "closed". '
                    'Use "open" when the door frame contains a clearly open doorway or the door leaf is visibly swung away. '
                    'Use "closed" when the door leaf covers the doorway with no clearly open entrance. '
-                   'In this deployment, door leaves are mostly a single solid color with a simple surface. '
-                   'Reject a candidate door leaf containing complex multicolored patterns, dense lines, equipment or clutter. '
+                   'Opaque door leaves are mostly a single solid color with a simple surface. '
+                   'Do not treat complex multicolored patterns or clutter as door evidence; for glass doors these may be reflections or a view through the glass. '
                    'Normal door frames, handles and hinges are allowed. Apply this appearance rule to the door leaf, '
-                   'not to the room background visible through a genuinely open doorway. '
+                   'not to glass doors or the room background visible through a genuinely open doorway. '
+                   'Include glass entry doors with a visible frame, handle or hinges. A closed glass leaf still covers the doorway even when the room beyond is visible. '
+                   'Glass transparency alone does not mean open; require a swung-away leaf or a visible gap at its edge. Windows and fixed glass partitions are not doors. '
                    'Locate the door first: an empty wall or floor area is not an open door. '
                    'Enclose the full visible door or doorway, not only its handle. '
                    'Append state only to door rows; keep other rows at five elements.')
@@ -127,11 +153,23 @@ def request(jpeg_b64, profile, max_objects=4, max_tokens=160):
                 'Output only a minified JSON array of objects with bbox_2d and label. Labels must be door, table, chair or person. bbox_2d is [x1,y1,x2,y2], integer coordinates normalized to 0-1000.')
     else:
         raise ValueError('Unknown profile')
+    if primary_entry:
+        if profile!='door_label_four':raise ValueError('Primary entry needs a state-label array profile')
+        text=(
+            'Locate real people, chairs and tables, plus at most ONE complete doorway assembly nearest to the camera. '
+            'A double door is ONE doorway object including BOTH leaves inside the SAME outer frame. '
+            'Give ONE bounding box of the ENTIRE doorway, spanning both left and right leaves, from the left outside frame edge to the right outside frame edge, and from visible top to bottom threshold. '
+            'Do NOT box the central handle, frame strips, one leaf, separate panes, reflections, or the corridor seen through the glass. '
+            'Allowed labels: person, chair, table, open glass door, closed glass door, open door, closed door. '
+            'Use closed glass door when the glass leaves cover the entrance even though you can see through them; open glass door only for an actual entrance gap with a swung-away leaf. '
+            'Cabinets, windows and fixed glass partitions are not doors. Keep people and furniture as their own classes. '
+            f'Return at most {max_objects} rows as a minified JSON array [[label,x1,y1,x2,y2],...], integer coordinates normalized to 0-1000. '
+            'Coordinates enclose the entire visible object. Omit absent objects. Return [] if none. No explanation or duplicate objects.')
     payload['messages'][0]['content'][0]['text'] = text
     if profile in ('light_four','array_four','id_array_four','door_state_four','door_label_four'):
         payload['messages'][0]['content'].reverse()
     payload.update(model='qwen3vl-4b', cache_prompt=False, seed=42,
-                   grammar=grammar(profile, max_objects))
+                   grammar=grammar(profile, max_objects,primary_entry=primary_entry))
     return payload
 
 
@@ -160,7 +198,7 @@ def parse(raw, profile, width, height, sequence=1, finish_reason='stop', max_obj
             x,y=polygon['polygon_center_uv'];d['position']=visual_position([x,y,x,y])
             d['position']['source']='vlm_predicted_image_polygon'
         return detections
-    states=[]
+    states=[];materials=[]
     if profile in ('array_four','id_array_four','door_state_four','door_label_four','scene_path'):
         text=raw.strip();fence=re.fullmatch(r'```(?:json)?\s*(.*?)\s*```',text,re.S|re.I)
         if fence:text=fence.group(1)
@@ -188,6 +226,7 @@ def parse(raw, profile, width, height, sequence=1, finish_reason='stop', max_obj
             else:
                 if len(entry)!=5:raise ValueError('State is allowed only on door rows in door_state_four')
                 states.append(None)
+            materials.append('glass' if entry[0] in GLASS_DOOR_LABELS else None)
             objects.append({'label':label,'bbox_2d':entry[1:5]})
         raw=json.dumps(objects,separators=(',',':'))
     detections = parse_native(raw, width, height, sequence, finish_reason, max_objects)[0]
@@ -201,6 +240,8 @@ def parse(raw, profile, width, height, sequence=1, finish_reason='stop', max_obj
             detection['door_state']=states[index]
             detection['door_state_source']='vlm_single_frame'
             detection['color']=DOOR_COLORS[states[index]]
+            if materials[index]=='glass':
+                detection.update(door_material='glass',door_material_source='vlm_single_frame')
         if detection['label']=='path':
             detection.update(color='#06b6d4',geometry_kind='vlm_visible_floor_rectangle',
                              passability_verified=False,route_available=False)

@@ -74,7 +74,19 @@ def main() -> int:
     except Exception as exc:
         print(f"[go2_motion_worker] ObstaclesAvoid check skipped ({exc}).", file=sys.stderr, flush=True)
 
-    # 2. Transition standing Go2 from joint-lock StandUp (mode 6) into active BalanceStand (mode 1)
+    # 2. Optional VuiClient for automatic front LED headlight in dark hallways (SetBrightness 0..10)
+    vui_client = None
+    try:
+        from unitree_sdk2py.go2.vui.vui_client import VuiClient
+
+        vui_client = VuiClient()
+        vui_client.SetTimeout(2.0)
+        vui_client.Init()
+        print("[go2_motion_worker] VuiClient ready (front LED headlight control enabled).", file=sys.stderr, flush=True)
+    except Exception as exc:
+        print(f"[go2_motion_worker] VuiClient headlight skipped ({exc}).", file=sys.stderr, flush=True)
+
+    # 3. Transition standing Go2 from joint-lock StandUp (mode 6) into active BalanceStand (mode 1)
     try:
         rc_bs = client.BalanceStand()
         print(f"[go2_motion_worker] SportClient.BalanceStand() -> code={rc_bs} (ready for /cmd_vel).", file=sys.stderr, flush=True)
@@ -96,6 +108,12 @@ def main() -> int:
                     break
                 try:
                     data = json.loads(line)
+                    if "led" in data:
+                        if vui_client is not None:
+                            lvl = max(0, min(10, int(data["led"])))
+                            vui_client.SetBrightness(lvl)
+                        if "vx" not in data and "vy" not in data and "vyaw" not in data:
+                            continue
                     vx = clamp(data.get("vx", 0.0), args.max_vx)
                     vy = clamp(data.get("vy", 0.0), args.max_vy)
                     vyaw = clamp(data.get("vyaw", 0.0), args.max_vyaw)
@@ -119,6 +137,11 @@ def main() -> int:
             client.StopMove()
         except Exception:
             pass
+        if vui_client is not None:
+            try:
+                vui_client.SetBrightness(0)
+            except Exception:
+                pass
         if oa_client is not None and oa_was_enabled:
             try:
                 oa_client.SwitchSet(True)

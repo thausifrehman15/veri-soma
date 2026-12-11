@@ -5,9 +5,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import math
 from pathlib import Path
+import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
 import yaml
 
 from ros2_rviz.go2_rviz_bridge import compute_station_approach_pose
@@ -16,6 +18,20 @@ from scripts.go2_goto_marker import resolve_safe_station_goal
 PERSON_LABELS = {"person", "people", "human", "pedestrian", "man", "woman", "worker"}
 DOOR_LABELS = {"door", "doorway", "glass_door", "office_door", "exit_door"}
 TEMPORARY_LABELS = {"chair", "stool", "armchair", "trash_bin", "plant"}
+
+ORDINAL_WORDS: Dict[str, int] = {
+    "first": 0, "1st": 0, "1": 0, "nearest": 0, "closest": 0,
+    "second": 1, "2nd": 1, "2": 1,
+    "third": 2, "3rd": 2, "3": 2,
+    "fourth": 3, "4th": 3, "4": 3,
+    "fifth": 4, "5th": 4, "5": 4,
+    "sixth": 5, "6th": 5, "6": 5,
+    "last": -1, "farthest": -1, "furthest": -1,
+}
+KNOWN_QUERY_CLASSES = (
+    "glass_door", "door", "table", "desk", "chair", "sofa", "couch",
+    "cabinet", "tv", "monitor", "whiteboard", "plant", "trash_bin",
+)
 
 
 def _now_iso() -> str:
@@ -72,6 +88,7 @@ class SemanticMapStore:
         self.people: List[Dict[str, Any]] = []
         self.room_zones: List[Dict[str, Any]] = []
         self.hazard_zones: List[Dict[str, Any]] = []
+        self.visual_loop_anchors: List[Dict[str, Any]] = []
         self._candidates: List[Dict[str, Any]] = []
         self._next_lm_id = 1
         self._next_pw_id = 1
@@ -101,6 +118,7 @@ class SemanticMapStore:
         self.people = list(data.get("people") or [])
         self.room_zones = list(data.get("room_zones") or [])
         self.hazard_zones = list(data.get("hazard_zones") or [])
+        self.visual_loop_anchors = list(data.get("visual_loop_anchors") or [])
         if self.landmarks:
             self._next_lm_id = max(int(x.get("id", 0)) for x in self.landmarks) + 1
         if self.pathways:
@@ -158,6 +176,7 @@ class SemanticMapStore:
             "temporary_landmarks": temp_lms,
             "people": self.people,
             "hazard_zones": self.hazard_zones,
+            "visual_loop_anchors": self.visual_loop_anchors,
         }
         self.semantic_yaml_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
 
@@ -170,6 +189,7 @@ class SemanticMapStore:
         state: str = "",
         notes: str = "",
         dist_source: str = "lidar_fused",
+        visual_desc: Optional[Sequence[float]] = None,
     ) -> Dict[str, Any]:
         norm_label = (label or "object").strip().lower()
         cat = classify_object_category(norm_label)
@@ -204,6 +224,28 @@ class SemanticMapStore:
                 sgx, sgy, syaw, _ = resolve_safe_station_goal(rgx, rgy, ryaw, self.map_yaml_path)
                 prev_state = str(lm.get("state", ""))
                 state_change = ""
+                robot_to_door_m = math.hypot(float(robot_xy[0]) - px, float(robot_xy[1]) - py)
+                # Protect already-confirmed OPEN doors from close-up (<1.65m) VLM mislabeling of the swung-open door leaf!
+                if cat == "door" and prev_state == "open" and norm_state == "closed" and robot_to_door_m < 1.65:
+                    lm["close_up_closed_ignored"] = True
+                    lm["last_seen_unix"] = now_u
+                    lm["last_seen_iso"] = _now_iso()
+                    return lm
+                lm.pop("close_up_closed_ignored", None)
+                # Require 2 consecutive verified 'open' observations before flipping a confirmed CLOSED door back to OPEN!
+                if cat == "door" and prev_state == "closed" and norm_state == "open" and self.min_confirm_observations >= 2:
+                    streak = int(lm.get("_open_flip_streak", 0)) + 1
+                    if streak < 2:
+                        lm["_open_flip_streak"] = streak
+                        lm["open_flip_pending"] = True
+                        lm["last_seen_unix"] = now_u
+                        lm["last_seen_iso"] = _now_iso()
+                        return lm
+                    lm.pop("_open_flip_streak", None)
+                    lm.pop("open_flip_pending", None)
+                elif cat == "door" and norm_state == "closed":
+                    lm.pop("_open_flip_streak", None)
+                    lm.pop("open_flip_pending", None)
                 if norm_state and prev_state and norm_state != prev_state:
                     state_change = f"{prev_state}->{norm_state}"
                 if norm_state:
@@ -215,13 +257,16 @@ class SemanticMapStore:
                 lm["confidence"] = round(min(0.99, max(float(lm.get("confidence", 0.5)), float(confidence))), 3)
                 if notes:
                     lm["notes"] = notes
+                if visual_desc and not lm.get("visual_desc"):
+                    lm["visual_desc"] = list(visual_desc)
                 lm["persistence"] = persistence
                 lm["last_seen_unix"] = now_u
                 lm["last_seen_iso"] = _now_iso()
                 return lm
 
-        # Multi-frame confirmation buffer for furniture; LiDAR-verified doors pin immediately so open/closed doors aren't missed while passing!
-        req_obs = 1 if cat == "door" else self.min_confirm_observations
+        # Multi-frame confirmation buffer for furniture & closed doors (flat walls can fool a single VLM frame);
+        # LiDAR-verified OPEN doors still pin on 1st sighting so open doorways aren't missed while passing!
+        req_obs = 1 if (cat == "door" and norm_state == "open") else self.min_confirm_observations
         if req_obs > 1:
             for cand in list(self._candidates):
                 cx, cy = float(cand["position_xy"][0]), float(cand["position_xy"][1])
@@ -276,9 +321,12 @@ class SemanticMapStore:
             "dist_source": dist_source,
             "notes": notes,
             "observations": obs_init,
+            "first_seen_unix": now_u,
             "last_seen_unix": now_u,
             "last_seen_iso": _now_iso(),
         }
+        if visual_desc:
+            entry["visual_desc"] = list(visual_desc)
         self._next_lm_id += 1
         self.landmarks.append(entry)
         return entry
@@ -480,21 +528,156 @@ class SemanticMapStore:
         self.hazard_zones = kept
         return removed
 
-    def find_goal(self, query: str) -> Optional[Dict[str, Any]]:
-        """Resolve natural-language goal against ArUco stations, office landmarks, open/closed doors, or room zones."""
+    def list_navigable_goals(self) -> List[str]:
+        """Return a concise list of all navigable ArUco stations and mapped semantic landmarks."""
+        items: List[str] = []
+        if self.stations_yaml_path and self.stations_yaml_path.exists():
+            try:
+                sdata = yaml.safe_load(self.stations_yaml_path.read_text(encoding="utf-8")) or {}
+                for raw_id, info in sorted((sdata.get("stations") or {}).items(), key=lambda kv: int(kv[0])):
+                    sid = int(raw_id)
+                    sname = str(info.get("name", f"station_{sid}"))
+                    gp = info.get("goal_pose") or {}
+                    alias = " (aliases: home, base station)" if sid == 0 else ""
+                    items.append(f"station {sid} [{sname}]{alias} @ ({float(gp.get('x', 0.0)):+.1f}, {float(gp.get('y', 0.0)):+.1f})")
+            except Exception:
+                pass
+        for lm in self.landmarks:
+            lbl = str(lm.get("label", "object"))
+            st = str(lm.get("state", "") or "").strip()
+            px, py = float(lm["position_xy"][0]), float(lm["position_xy"][1])
+            tag = f"{st} {lbl}".strip() if st else lbl
+            items.append(f"{tag} (id={lm['id']}) @ ({px:+.1f}, {py:+.1f})")
+        return items
+
+    def find_goal(
+        self,
+        query: str,
+        robot_pose: Optional[Tuple[float, float, float]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Resolve natural-language goal (including ordinal/side queries like 'third door on the right') against the map."""
         q = (query or "").strip().lower()
+        # Strip polite conversational fillers so 'can you go to the base station please' resolves cleanly
+        q = re.sub(r"^(?:please\s+|can you\s+|could you\s+|would you\s+|hey go2\s+|go2\s+)+", "", q).strip()
+        q = re.sub(
+            r"^(?:go back to|come back to|go to|proceed to|navigate to|move to|walk to|head to|drive to|travel to|take me to|visit|return to|reach)\s+(?:the\s+)?",
+            "",
+            q,
+        ).strip()
+        q = re.sub(r"\b(?:you see|over there|right now|please)\b", "", q).strip(" ?!.,")
         if not q:
             return None
 
+        home_aliases = ("home", "base", "dock", "charging", "origin", "start")
         if self.stations_yaml_path and self.stations_yaml_path.exists():
             sdata = yaml.safe_load(self.stations_yaml_path.read_text(encoding="utf-8")) or {}
             for raw_id, info in (sdata.get("stations") or {}).items():
                 sid = int(raw_id)
                 sname = str(info.get("name", f"station_{sid}")).lower()
-                if q in (str(sid), f"station {sid}", f"station_{sid}", sname) or (sid == 0 and "home" in q) or sname in q:
+                sname_space = sname.replace("_", " ")
+                matched_station = (
+                    q in (str(sid), f"station {sid}", f"station_{sid}", f"marker {sid}", sname, sname_space)
+                    or re.search(rf"\b(?:station|marker)\s*_?\s*{sid}\b", q) is not None
+                    or sname in q
+                    or sname_space in q
+                    or (sid == 0 and any(re.search(rf"\b{a}\b", q) is not None for a in home_aliases))
+                )
+                if matched_station:
                     gp = info["goal_pose"]
                     sx, sy, syaw, _ = resolve_safe_station_goal(float(gp["x"]), float(gp["y"]), float(gp["yaw"]), self.map_yaml_path)
                     return {"source": "aruco_station", "label": sname, "x": round(sx, 3), "y": round(sy, 3), "yaw": round(syaw, 3)}
+
+        # Ordinal / side / state spatial query (e.g. "go to the third door on the right", "2nd open door on left", "nearest table")
+        tokens = re.findall(r"[a-z0-9_]+", q)
+        ord_idx: Optional[int] = None
+        ord_word = ""
+        for tok in tokens:
+            if tok in ORDINAL_WORDS:
+                ord_idx = ORDINAL_WORDS[tok]
+                ord_word = tok
+                break
+        side: Optional[str] = "right" if "right" in tokens else ("left" if "left" in tokens else None)
+        state_filter: Optional[str] = "open" if "open" in tokens else ("closed" if "closed" in tokens else None)
+        target_cls = next((cls for cls in KNOWN_QUERY_CLASSES if cls.replace("_", " ") in q or cls in tokens or (cls + "s") in tokens), None)
+
+        if target_cls is not None and (ord_idx is not None or side is not None or state_filter is not None):
+            cands = []
+            for lm in self.landmarks:
+                lbl = str(lm.get("label", "")).lower()
+                st = str(lm.get("state", "")).lower()
+                if target_cls == "door":
+                    if "door" not in lbl:
+                        continue
+                elif lbl != target_cls:
+                    continue
+                if state_filter and st != state_filter:
+                    continue
+                cands.append(lm)
+
+            if cands:
+                # Use live robot_pose if given; otherwise align along the dominant mapped straight pathway
+                if robot_pose is not None:
+                    rx, ry, ryaw = float(robot_pose[0]), float(robot_pose[1]), float(robot_pose[2])
+                elif self.pathways:
+                    pw0 = max(self.pathways, key=lambda p: float(p.get("length_m", 0.0)))
+                    rx, ry = float(pw0["start_xy"][0]), float(pw0["start_xy"][1])
+                    ryaw = float(pw0.get("yaw_rad", 0.0))
+                else:
+                    rx, ry, ryaw = 0.0, 0.0, 0.0
+
+                c_y, s_y = math.cos(ryaw), math.sin(ryaw)
+                scored = []
+                for lm in cands:
+                    lx, ly = float(lm["position_xy"][0]), float(lm["position_xy"][1])
+                    dx, dy = lx - rx, ly - ry
+                    fwd = c_y * dx + s_y * dy
+                    lat = -s_y * dx + c_y * dy  # +left, -right in base_link
+                    euclid = math.hypot(dx, dy)
+                    scored.append((fwd, lat, euclid, lm))
+
+                if side == "right":
+                    side_filtered = [x for x in scored if x[1] < -0.15]
+                    if side_filtered:
+                        scored = side_filtered
+                elif side == "left":
+                    side_filtered = [x for x in scored if x[1] > 0.15]
+                    if side_filtered:
+                        scored = side_filtered
+
+                # Prefer objects ahead along the hallway when walking forward
+                ahead = [x for x in scored if x[0] >= -0.35]
+                if ahead:
+                    scored = ahead
+
+                if ord_word in ("nearest", "closest"):
+                    scored.sort(key=lambda x: x[2])
+                else:
+                    scored.sort(key=lambda x: x[0])
+
+                pick_i = 0 if ord_idx is None else ord_idx
+                if pick_i < 0:
+                    chosen = scored[-1][3]
+                elif pick_i < len(scored):
+                    chosen = scored[pick_i][3]
+                else:
+                    # Requested e.g. 3rd door when only 2 exist -> pick farthest available and note count clearly
+                    chosen = scored[-1][3]
+
+                ap = chosen["approach_pose"]
+                st_tag = f"{chosen.get('state', '')} ".strip()
+                side_tag = f" on {side}" if side else ""
+                ord_tag = f"#{pick_i + 1}" if (ord_idx is not None and pick_i >= 0) else ("last" if pick_i < 0 else "nearest")
+                desc_lbl = f"{(st_tag + ' ') if st_tag else ''}{chosen['label']} ({ord_tag}{side_tag}, id={chosen['id']})"
+                return {
+                    "source": "spatial_semantic_landmark",
+                    "label": desc_lbl,
+                    "landmark_id": int(chosen["id"]),
+                    "door_state": str(chosen.get("state", "")),
+                    "matched_count": len(scored),
+                    "x": float(ap["x"]),
+                    "y": float(ap["y"]),
+                    "yaw": float(ap["yaw"]),
+                }
 
         # Check inferred room zones (e.g. "go to lounge", "go to meeting room")
         self.refresh_room_zones()
@@ -562,3 +745,148 @@ class SemanticMapStore:
             if dist <= (float(hz.get("radius_m", 0.6)) + float(margin_m)):
                 hits.append(hz)
         return hits
+
+
+def _paint_grid_disc(
+    grid: np.ndarray,
+    ox: float,
+    oy: float,
+    res: float,
+    wx: float,
+    wy: float,
+    radius_m: float,
+    value: int,
+    *,
+    only_if_unknown: bool = False,
+) -> None:
+    h, w = grid.shape
+    r_cells = max(1, int(math.ceil(radius_m / res)))
+    cx = int(math.floor((wx - ox) / res))
+    cy = int(math.floor((wy - oy) / res))
+    r0, r1 = max(0, cy - r_cells), min(h - 1, cy + r_cells)
+    c0, c1 = max(0, cx - r_cells), min(w - 1, cx + r_cells)
+    if r0 > r1 or c0 > c1:
+        return
+    ys = oy + (np.arange(r0, r1 + 1, dtype=np.float64) + 0.5) * res
+    xs = ox + (np.arange(c0, c1 + 1, dtype=np.float64) + 0.5) * res
+    dist2 = (ys[:, None] - wy) ** 2 + (xs[None, :] - wx) ** 2
+    mask = dist2 <= (radius_m * radius_m)
+    sub = grid[r0 : r1 + 1, c0 : c1 + 1]
+    if only_if_unknown:
+        mask &= sub == -1
+    sub[mask] = value
+
+
+def _paint_grid_segment(
+    grid: np.ndarray,
+    ox: float,
+    oy: float,
+    res: float,
+    p0: Tuple[float, float],
+    p1: Tuple[float, float],
+    half_width_m: float,
+    value: int,
+    *,
+    only_if_unknown: bool = False,
+) -> None:
+    dx, dy = float(p1[0]) - float(p0[0]), float(p1[1]) - float(p0[1])
+    dist = math.hypot(dx, dy)
+    steps = max(1, int(math.ceil(dist / max(0.02, 0.5 * res))))
+    for i in range(steps + 1):
+        t = i / steps
+        _paint_grid_disc(
+            grid, ox, oy, res,
+            float(p0[0]) + t * dx,
+            float(p0[1]) + t * dy,
+            half_width_m,
+            value,
+            only_if_unknown=only_if_unknown,
+        )
+
+
+def fuse_lidar_vlm_occupancy_grid(
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    landmarks: Sequence[Dict[str, Any]],
+    hazard_zones: Sequence[Dict[str, Any]],
+    pathways: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Tuple[List[int], Dict[str, int]]:
+    """Fuse 2D LiDAR SLAM OccupancyGrid with VLM-verified semantic structure (doors, furniture, glass/hazards).
+
+    - Unknown floor speckles along confirmed LiDAR+VLM pathways -> free (0), never erasing solid walls.
+    - Solid static furniture (tables/desks/sofas/cabinets) -> occupied (90), preventing low-LiDAR under-table traps.
+    - Closed doors & glass doors -> solid doorway barrier (100).
+    - Open doors -> navigable doorway gap (0) across threshold so autonomous exploration flows between rooms.
+    - VLM hazards (glass walls, wet floor, cable clutter, drop-offs) -> occupied (95).
+    """
+    stats = {
+        "pathways_cleared": 0,
+        "furniture_painted": 0,
+        "closed_doors_sealed": 0,
+        "open_doors_carved": 0,
+        "hazards_painted": 0,
+    }
+    if width <= 0 or height <= 0 or resolution <= 0.0 or len(grid_data) < width * height:
+        return list(grid_data), stats
+
+    grid = np.asarray(grid_data[: width * height], dtype=np.int8).reshape((height, width)).copy()
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+
+    # 1. Fill unknown (-1) floor speckles along confirmed straight pathways without overwriting real walls
+    for pw in pathways or []:
+        sxy = pw.get("start_xy")
+        exy = pw.get("end_xy")
+        if not sxy or not exy:
+            continue
+        half_w = min(0.32, 0.25 * float(pw.get("width_m", 1.2) or 1.2))
+        _paint_grid_segment(grid, ox, oy, resolution, (sxy[0], sxy[1]), (exy[0], exy[1]), half_w, 0, only_if_unknown=True)
+        stats["pathways_cleared"] += 1
+
+    # 2. Paint solid static furniture footprints & open/closed doors
+    furniture_radii = {
+        "table": 0.48, "desk": 0.50, "counter": 0.45,
+        "sofa": 0.58, "couch": 0.58,
+        "cabinet": 0.40, "bookshelf": 0.40, "shelf": 0.38,
+    }
+    for lm in landmarks or []:
+        pos = lm.get("position_xy")
+        if not pos or len(pos) < 2:
+            continue
+        px, py = float(pos[0]), float(pos[1])
+        lbl = str(lm.get("label", "")).strip().lower()
+        cat = str(lm.get("category") or classify_object_category(lbl)).lower()
+        st = str(lm.get("state", "")).strip().lower()
+
+        if cat == "door":
+            app = lm.get("approach_xy") or [px - 1.0, py]
+            vx, vy = px - float(app[0]), py - float(app[1])
+            vn = math.hypot(vx, vy)
+            ux, uy = (vx / vn, vy / vn) if vn > 1e-3 else (1.0, 0.0)
+            tx, ty = -uy, ux  # Tangent across the doorway width
+            if lbl == "glass_door" or st != "open":
+                p0 = (px - 0.42 * tx, py - 0.42 * ty)
+                p1 = (px + 0.42 * tx, py + 0.42 * ty)
+                _paint_grid_segment(grid, ox, oy, resolution, p0, p1, 0.10, 100)
+                stats["closed_doors_sealed"] += 1
+            else:
+                p0 = (px - 0.42 * ux, py - 0.42 * uy)
+                p1 = (px + 0.42 * ux, py + 0.42 * uy)
+                _paint_grid_segment(grid, ox, oy, resolution, p0, p1, 0.34, 0)
+                stats["open_doors_carved"] += 1
+        elif lbl in furniture_radii:
+            _paint_grid_disc(grid, ox, oy, resolution, px, py, furniture_radii[lbl], 90)
+            stats["furniture_painted"] += 1
+
+    # 3. Paint VLM hazards (glass barriers, wet floors, cable clutter, drop-offs, stairs)
+    for hz in hazard_zones or []:
+        cxy = hz.get("center_xy")
+        if not cxy or len(cxy) < 2:
+            continue
+        rad = max(0.35, min(0.90, float(hz.get("radius_m", 0.55) or 0.55)))
+        _paint_grid_disc(grid, ox, oy, resolution, float(cxy[0]), float(cxy[1]), rad, 95)
+        stats["hazards_painted"] += 1
+
+    return grid.ravel().tolist(), stats

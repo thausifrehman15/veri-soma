@@ -510,6 +510,997 @@ class Go2SomaFuseTests(unittest.TestCase):
         self.assertTrue(np.array_equal(hud_empty, hud_person))
         self.assertFalse(np.array_equal(hud_empty, hud_table))
 
+    def test_ordinal_spatial_nl_goals_and_visual_slam_alignment(self):
+        import cv2
+        import time
+        from scripts.align_slam_map import align_slam_map_artifacts
+        from vlm.semantic_map import SemanticMapStore
+        from vlm.visual_align import (
+            VisualLoopClosureMonitor,
+            compute_manhattan_snap_angle,
+            extract_bbox_visual_descriptor,
+            solve_se2_alignment,
+        )
+
+        # 1. Ordinal + side + state queries: "go to the third door on the right"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            sem_yaml = tmp_dir / "semantic_map.yaml"
+            store = SemanticMapStore(semantic_yaml_path=sem_yaml, min_confirm_observations=1)
+            # Robot at (0, 0, yaw=0) looking along +X; right side is -Y, left side is +Y
+            d_r1 = store.upsert_landmark("door", (2.5, -1.2), (0.0, 0.0), state="closed")
+            d_r2 = store.upsert_landmark("door", (6.0, -1.2), (4.0, 0.0), state="open")
+            d_r3 = store.upsert_landmark("door", (10.0, -1.2), (8.0, 0.0), state="open")
+            d_l1 = store.upsert_landmark("door", (4.0, +1.2), (2.0, 0.0), state="closed")
+
+            g_3r = store.find_goal("go to the third door on the right", robot_pose=(0.0, 0.0, 0.0))
+            self.assertIsNotNone(g_3r)
+            self.assertEqual(g_3r["landmark_id"], d_r3["id"])
+
+            g_1l = store.find_goal("first door on the left", robot_pose=(0.0, 0.0, 0.0))
+            self.assertIsNotNone(g_1l)
+            self.assertEqual(g_1l["landmark_id"], d_l1["id"])
+
+            g_2open_r = store.find_goal("second open door on the right", robot_pose=(0.0, 0.0, 0.0))
+            self.assertIsNotNone(g_2open_r)
+            self.assertEqual(g_2open_r["landmark_id"], d_r3["id"])
+
+            # 2. Cropped visual descriptor + online visual loop closure + SE(2) alignment
+            img = np.zeros((240, 320, 3), dtype=np.uint8)
+            cv2.rectangle(img, (110, 40), (210, 200), (40, 140, 220), -1)
+            cv2.rectangle(img, (125, 60), (195, 185), (20, 60, 110), 4)
+            desc = extract_bbox_visual_descriptor(img, bbox_1000=[340, 160, 660, 840])
+            self.assertIsNotNone(desc)
+            self.assertEqual(len(desc), 64)
+
+            d_r1["visual_desc"] = desc
+            d_r1["first_seen_unix"] = time.time() - 60.0
+            vlc = VisualLoopClosureMonitor(min_revisit_sec=15.0, min_drift_m=0.35, min_similarity=0.78)
+            hit = vlc.check_revisit("door", (3.5, -1.4), desc, store.landmarks, time.time())
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit["landmark_id"], d_r1["id"])
+            self.assertGreater(hit["similarity"], 0.95)
+
+            # SE(2) Procrustes recovers exact 10-deg rotation + (0.8, -0.4) translation
+            th = math.radians(10.0)
+            c, s = math.cos(th), math.sin(th)
+            src_pts = [(1.0, 0.0), (5.0, 0.0), (5.0, 3.0)]
+            dst_pts = [(c * x - s * y + 0.8, s * x + c * y - 0.4) for x, y in src_pts]
+            se2 = solve_se2_alignment(src_pts, dst_pts)
+            self.assertAlmostEqual(se2["dx"], 0.8, places=2)
+            self.assertAlmostEqual(se2["dy"], -0.4, places=2)
+            self.assertAlmostEqual(se2["dtheta_rad"], th, places=3)
+            self.assertLess(se2["rmse_after_m"], 0.005)
+
+            # 3. Post-map Manhattan alignment snaps a tilted -1.83 rad corridor onto exact -pi/2 (-1.571 rad)
+            store.upsert_pathway((-2.0, 9.8), (-9.2, -17.3), yaw_rad=-1.83, length_m=28.1, width_m=2.1)
+            store.save()
+            pgm_path = tmp_dir / "room.pgm"
+            map_yaml = tmp_dir / "room.yaml"
+            grid = np.full((100, 100), 205, dtype=np.uint8)
+            grid[40:60, 20:80] = 254
+            cv2.imwrite(str(pgm_path), grid)
+            map_yaml.write_text(
+                yaml.safe_dump({"image": "room.pgm", "resolution": 0.05, "origin": [-10.0, -20.0, 0.0]}),
+                encoding="utf-8",
+            )
+            res = align_slam_map_artifacts(map_yaml, sem_yaml)
+            self.assertAlmostEqual(res["manhattan_snap_deg"], math.degrees(compute_manhattan_snap_angle(-1.83)), places=1)
+            self.assertTrue(Path(res["out_map_yaml"]).exists())
+            aligned_sem = yaml.safe_load(Path(res["out_semantic_yaml"]).read_text(encoding="utf-8"))
+            self.assertAlmostEqual(aligned_sem["pathways"][0]["yaw_rad"], -math.pi * 0.5, places=2)
+
+            # 4. Stage 2 NL station synonyms ('base station'), conversational filler stripping, list_navigable_goals & bare HITL replies
+            stations_yaml = tmp_dir / "stations.yaml"
+            stations_yaml.write_text(
+                yaml.safe_dump({
+                    "frame_id": "map",
+                    "stations": {
+                        0: {"id": 0, "name": "home_station", "goal_pose": {"x": 1.0, "y": -6.0, "yaw": 0.1}},
+                        4: {"id": 4, "name": "station_4", "goal_pose": {"x": 0.9, "y": -12.6, "yaw": -0.2}},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            store.stations_yaml_path = stations_yaml
+            g_base = store.find_goal("go to the base station")
+            self.assertIsNotNone(g_base)
+            self.assertEqual(g_base["label"], "home_station")
+            g_s4 = store.find_goal("can you please walk to station 4 right now?")
+            self.assertIsNotNone(g_s4)
+            self.assertEqual(g_s4["label"], "station_4")
+            nav_list = store.list_navigable_goals()
+            self.assertTrue(any("home_station" in item for item in nav_list))
+            self.assertTrue(any("station_4" in item for item in nav_list))
+
+            from ros2_rviz.go2_vlm_node import parse_bare_human_decision
+            self.assertEqual(parse_bare_human_decision("a"), "approve")
+            self.assertEqual(parse_bare_human_decision(":a"), "approve")
+            self.assertEqual(parse_bare_human_decision("yes"), "approve")
+            self.assertEqual(parse_bare_human_decision("o"), "override_safe")
+            self.assertEqual(parse_bare_human_decision("it is safe"), "override_safe")
+            self.assertEqual(parse_bare_human_decision("h"), "mark_hazard")
+            self.assertEqual(parse_bare_human_decision("hold"), "hold")
+            self.assertIsNone(parse_bare_human_decision("what do you see?"))
+
+            # 5. Multi-step compound mission splitting & visual search target parsing
+            from ros2_rviz.go2_vlm_node import parse_visual_search_target, split_mission_steps
+            steps1 = split_mission_steps("go to the home station and then find the nearest person and go near him.")
+            self.assertEqual(steps1, ["go to the home station", "find the nearest person and go near him"])
+            steps2 = split_mission_steps("go to station 1, then go to station 4, then return to base station")
+            self.assertEqual(steps2, ["go to station 1", "go to station 4", "return to base station"])
+            steps3 = split_mission_steps("go to the home station and find an open door")
+            self.assertEqual(steps3, ["go to the home station", "find an open door"])
+            vs_p = parse_visual_search_target("find the nearest person and go near him")
+            self.assertIsNotNone(vs_p)
+            self.assertEqual(vs_p["target"], "person")
+            self.assertTrue(vs_p["approach"])
+            self.assertGreaterEqual(vs_p["standoff_m"], 1.0)
+            vs_d = parse_visual_search_target("look for an open door")
+            self.assertIsNotNone(vs_d)
+            self.assertEqual(vs_d["target"], "door")
+            self.assertEqual(vs_d["state_filter"], "open")
+
+            # 6. Sequential teleop-style relative commands + 'proceed to home station' + typo 'adn then'
+            from ros2_rviz.go2_vlm_node import parse_relative_motion_cmd
+            steps_tele = split_mission_steps(
+                "turn left a little bit adn then proceed to home station and then find a nearest person and go near him."
+            )
+            self.assertEqual(
+                steps_tele,
+                ["turn left a little bit", "proceed to home station", "find a nearest person and go near him"],
+            )
+            steps_pron = split_mission_steps(
+                "go to the home station and turn 180 degree and then find a person nearby and go to him."
+            )
+            self.assertEqual(
+                steps_pron,
+                ["go to the home station", "turn 180 degree", "find a person nearby and go to him"],
+            )
+            r_turn = parse_relative_motion_cmd("turn left a little bit")
+            self.assertIsNotNone(r_turn)
+            self.assertEqual(r_turn["kind"], "rotate")
+            self.assertAlmostEqual(math.degrees(r_turn["dyaw_rad"]), 30.0, places=1)
+            r_rot_r = parse_relative_motion_cmd("rotate right not too much")
+            self.assertIsNotNone(r_rot_r)
+            self.assertAlmostEqual(math.degrees(r_rot_r["dyaw_rad"]), -30.0, places=1)
+            r_steps = parse_relative_motion_cmd("take 2 steps")
+            self.assertIsNotNone(r_steps)
+            self.assertEqual(r_steps["kind"], "translate")
+            self.assertAlmostEqual(r_steps["dx_m"], 0.80, places=2)
+            r_back = parse_relative_motion_cmd("back up a bit")
+            self.assertIsNotNone(r_back)
+            self.assertAlmostEqual(r_back["dx_m"], -0.45, places=2)
+            self.assertIsNone(parse_relative_motion_cmd("proceed to home station"))
+            g_proc = store.find_goal("proceed to home station")
+            self.assertIsNotNone(g_proc)
+            self.assertEqual(g_proc["label"], "home_station")
+
+            # 7. Conditional fallback ('if not found') + auto visual search fallback for 'go to the second chair'
+            from ros2_rviz.go2_vlm_node import split_conditional_fallback
+            prim, fb = split_conditional_fallback("go to the near door and if not found find the near chair")
+            self.assertEqual(prim, "go to the near door")
+            self.assertEqual(fb, "find the near chair")
+            vs_chair = parse_visual_search_target("go to the second chair", allow_go_verb=True)
+            self.assertIsNotNone(vs_chair)
+            self.assertEqual(vs_chair["target"], "chair")
+
+    def test_door_visibility_and_slow_vlm_explorer(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            analyze_doorway_gap_from_scan,
+            compute_slow_vlm_explore_cmd,
+            find_best_frontier_bearing,
+            find_unvisited_lidar_doorways,
+            pick_unvisited_open_door,
+            plan_stride_distance_m,
+            smooth_lidar_sectors,
+        )
+        from vlm.sensor_context import verify_and_filter_vlm_objects
+
+        # 1. Grounded Qwen3-VL closed door on an oblique corridor wall (<= 5.5m) & wide open door pass verification,
+        # while closed door in empty air (inf) is still rejected.
+        ang_min, ang_inc = -math.pi, math.radians(1.0)
+        # Oblique wall at ~3.0m with a 0.85m depth slope across +-20 deg
+        ranges_oblique = [3.0 + 0.8 * math.sin(ang_min + i * ang_inc) for i in range(360)]
+        kept_c = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "closed", "x_norm": 0.5, "approx_dist_m": 2.9, "bbox_1000": [380, 120, 620, 900]}],
+            ranges_oblique,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(kept_c), 1)
+        self.assertEqual(kept_c[0]["state"], "closed")
+
+        # Grounded wide open doorway: center looks deep (4.5m) through an open entrance flanked by 2.2m LiDAR doorframe walls
+        ranges_open = [4.5 if abs(ang_min + i * ang_inc) <= math.radians(12.0) else 2.2 for i in range(360)]
+        kept_o = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "open", "x_norm": 0.5, "approx_dist_m": 2.6, "bbox_1000": [360, 100, 640, 920]}],
+            ranges_open,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(kept_o), 1)
+        self.assertEqual(kept_o[0]["state"], "open")
+
+        # Closed door hallucinated in empty air (inf) must still be rejected
+        ranges_empty = [float("inf") for _ in range(360)]
+        kept_e = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "closed", "x_norm": 0.5, "approx_dist_m": 2.5, "bbox_1000": [400, 200, 600, 800]}],
+            ranges_empty,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(kept_e), 0)
+
+        # 2. Frontier detection on a synthetic OccupancyGrid (robot at (0,0) facing +X, unknown ahead at x >= 2.5m)
+        w, h, res = 80, 80, 0.1
+        grid = np.full((h, w), -1, dtype=np.int16)
+        grid[20:60, 20:65] = 0  # free office area x in [-2.0, +2.5], y in [-2.0, +2.0]
+        grid[20, 20:65] = 100   # bottom wall
+        grid[59, 20:65] = 100   # top wall
+        grid[20:60, 20] = 100   # back wall behind robot
+        f_hit = find_best_frontier_bearing(
+            grid.ravel().tolist(), w, h, res, (-4.0, -4.0), (0.0, 0.0, 0.0)
+        )
+        self.assertIsNotNone(f_hit)
+        fx, fy, fb = f_hit
+        self.assertGreater(fx, 2.0)
+        self.assertLess(abs(fb), 0.35)
+
+        # 3. Slow VLM Autonomous Explorer safety shield & Walk-Pause-Scan cadence
+        now_u = 1000.0
+        clear_sectors = {"front": 3.0, "front_left": 2.5, "left": 2.0, "rear": 2.0, "right": 2.0, "front_right": 2.5}
+
+        # 3a. IMU tilt >= 15 deg -> immediate full stop
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 16.5, None, 0.0, is_paused=False, initial_scan_active=False, now_unix=now_u
+        )
+        self.assertEqual((vx, vyaw, why), (0.0, 0.0, "SAFE_STOP_TILT"))
+
+        # 3b. VLM hazard -> full stop
+        hz_scene = {"timestamp": now_u, "cognitive_action": "SAFE_HOLD", "hazards": [{"type": "glass_barrier", "approx_dist_m": 1.4}]}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, hz_scene, 0.0, is_paused=False, initial_scan_active=False, now_unix=now_u
+        )
+        self.assertEqual((vx, vyaw, why), (0.0, 0.0, "VLM_HAZARD_HOLD"))
+
+        # 3c. Seated coworker off to side (x_norm=0.82) does NOT freeze robot; directly blocking person yields then bypasses
+        side_person = {"timestamp": now_u, "projected_objects": [{"label": "person", "dist_m": 1.1, "x_norm": 0.82}]}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, side_person, 0.0, is_paused=False, initial_scan_active=False, now_unix=now_u
+        )
+        self.assertGreater(vx, 0.40)
+
+        blocking_person = {"timestamp": now_u, "projected_objects": [{"label": "person", "dist_m": 1.0, "x_norm": 0.50}]}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, blocking_person, 0.0, is_paused=False, initial_scan_active=False, now_unix=now_u, person_blocked_sec=1.0
+        )
+        self.assertEqual((vx, vyaw, why), (0.0, 0.0, "VLM_PERSON_YIELD"))
+
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, blocking_person, 0.0, is_paused=False, initial_scan_active=False, now_unix=now_u, person_blocked_sec=3.0
+        )
+        self.assertEqual(vx, 0.0)
+        self.assertGreater(abs(vyaw), 0.65)
+        self.assertEqual(why, "VLM_PERSON_BYPASS_TURN")
+
+        # 3d. Optional pause window -> (0, 0)
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, None, 0.0, is_paused=True, initial_scan_active=False, now_unix=now_u
+        )
+        self.assertEqual((vx, vyaw, why), (0.0, 0.0, "PAUSE_SCAN"))
+
+        # 3e. Front obstacle < 0.72m -> crisp turn toward wider open side (0.72 rad/s); hysteresis latch prevents chatter at 0.85m
+        blocked = {"front": 0.65, "front_left": 3.0, "left": 2.8, "rear": 2.0, "right": 0.6, "front_right": 0.7}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            blocked, 0.5, None, 0.0, is_paused=False, initial_scan_active=False, now_unix=now_u
+        )
+        self.assertEqual(vx, 0.0)
+        self.assertGreater(vyaw, 0.65)
+        self.assertEqual(why, "LIDAR_AVOID_TURN")
+
+        jitter_clear = {"front": 0.85, "front_left": 3.0, "left": 2.8, "rear": 2.0, "right": 0.6, "front_right": 0.7}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            jitter_clear, 0.5, None, 0.0, now_unix=now_u, latched_turn_dir=1.0
+        )
+        self.assertEqual((vx, why), (0.0, "LIDAR_AVOID_TURN"))
+
+        # 3f. Corridor dead-end -> committed CORRIDOR_UTURN; rolling median suppresses thin chair-leg spike
+        dead_end = {"front": 0.60, "front_left": 0.90, "left": 0.90, "rear": 4.0, "right": 0.80, "front_right": 0.85}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(dead_end, 0.5, None, 0.0, now_unix=now_u)
+        self.assertEqual(vx, 0.0)
+        self.assertEqual(why, "CORRIDOR_UTURN")
+        med = smooth_lidar_sectors([{"front": 0.68}, {"front": 3.38}, {"front": 0.70}])
+        self.assertAlmostEqual(med["front"], 0.70, places=2)
+
+        # 3g. Strong VLM floor_path (40%) + clear corridor cruises briskly at 0.45 m/s; loop return works
+        fp_scene = {
+            "timestamp": now_u,
+            "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "floor_path": {"polygon_area_fraction": 0.40, "polygon_center_uv": [0.46, 0.75]},
+        }
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, fp_scene, 0.08, is_paused=False, initial_scan_active=False, now_unix=now_u
+        )
+        self.assertAlmostEqual(vx, 0.45, places=2)
+        self.assertGreater(vyaw, 0.0)
+        self.assertEqual(why, "VLM_CORRIDOR_CRUISE")
+
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, fp_scene, None, now_unix=now_u, loop_return_bearing_rad=0.10
+        )
+        self.assertAlmostEqual(vx, 0.45, places=2)
+        self.assertEqual(why, "LOOP_RETURN_WALK")
+
+        # 3h. VLM-sync AWAIT_VLM holds completely still; unvisited OPEN door drives through doorway; closed door turns away
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, fp_scene, 0.0, awaiting_vlm=True, now_unix=now_u
+        )
+        self.assertEqual((vx, vyaw, why), (0.0, 0.0, "AWAIT_VLM"))
+
+        door_scene = {
+            "timestamp": now_u,
+            "known_open_doors": [{"id": 7, "position_xy": [2.5, 0.2], "approach_xy": [1.5, 0.2], "state": "open"}],
+        }
+        cand = pick_unvisited_open_door(door_scene, (0.0, 0.0, 0.0), entered_door_xys=[])
+        self.assertIsNotNone(cand)
+        self.assertGreater(cand["target_xy"][0], 3.4)  # Pushes 1.05m PAST the doorway into the room
+        self.assertIsNone(pick_unvisited_open_door(door_scene, (0.0, 0.0, 0.0), entered_door_xys=[(2.5, 0.2)]))
+
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sectors, 0.5, door_scene, 0.2, now_unix=now_u, open_door_bearing_rad=0.10
+        )
+        self.assertGreater(vx, 0.30)
+        self.assertEqual(why, "OPEN_DOOR_ENTRY")
+
+        closed_scene = {
+            "timestamp": now_u,
+            "projected_objects": [{"label": "door", "state": "closed", "x_norm": 0.50, "dist_m": 1.3}],
+        }
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(clear_sectors, 0.5, closed_scene, 0.0, now_unix=now_u)
+        self.assertEqual((vx, why), (0.0, "VLM_CLOSED_DOOR_TURN"))
+
+        self.assertAlmostEqual(plan_stride_distance_m(4.0, 0.35), 4.5, places=2)
+        self.assertAlmostEqual(plan_stride_distance_m(1.2, 0.0), 1.4, places=2)
+
+        # 3i. Narrow-doorway squeeze: 0.85m doorway at 1.0m clips wide front (0.68m) & jambs,
+        # but raw /scan shows 4.0m deep gap across +-22 deg -> OPEN_DOOR_SQUEEZE instead of CORRIDOR_UTURN!
+        scan_door = []
+        for i in range(360):
+            a = ang_min + i * ang_inc
+            scan_door.append(4.0 if abs(a) <= math.radians(22.0) else 1.05)
+        gap = analyze_doorway_gap_from_scan(scan_door, ang_min, ang_inc, target_bearing_rad=0.0)
+        self.assertTrue(gap["valid_scan"])
+        self.assertTrue(gap["gap_found"])
+        self.assertGreater(gap["gap_width_m"], 0.70)
+        self.assertGreater(gap["narrow_front_m"], 3.5)
+
+        jamb_sectors = {"front": 0.68, "front_left": 0.65, "left": 0.90, "rear": 2.0, "right": 0.90, "front_right": 0.65}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            jamb_sectors, 0.5, door_scene, 0.0, now_unix=now_u, open_door_bearing_rad=0.05, doorway_gap=gap
+        )
+        self.assertAlmostEqual(vx, 0.26, places=2)
+        self.assertEqual(why, "OPEN_DOOR_SQUEEZE")
+
+        # 3j. All-inf keepalive /scan -> LIDAR_KEEPALIVE_HOLD; VLM table/chair ahead -> VLM_FURNITURE_AVOID_TURN; stuck -> STUCK_BACKUP_RECOVERY
+        keepalive_gap = analyze_doorway_gap_from_scan([float("inf")] * 360, ang_min, ang_inc)
+        self.assertFalse(keepalive_gap["valid_scan"])
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(clear_sectors, 0.5, None, 0.0, scan_valid=False, now_unix=now_u)
+        self.assertEqual((vx, vyaw, why), (0.0, 0.0, "LIDAR_KEEPALIVE_HOLD"))
+
+        chair_scene = {
+            "timestamp": now_u,
+            "projected_objects": [{"label": "table", "state": "none", "x_norm": 0.50, "dist_m": 1.0, "bbox_1000": [320, 420, 680, 860]}],
+        }
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(clear_sectors, 0.5, chair_scene, 0.0, now_unix=now_u)
+        self.assertEqual((vx, why), (0.0, "VLM_FURNITURE_AVOID_TURN"))
+
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(clear_sectors, 0.5, None, 0.0, now_unix=now_u, stuck_recovery_phase="backup")
+        self.assertLess(vx, -0.20)
+        self.assertEqual(why, "STUCK_BACKUP_RECOVERY")
+
+        # 3k. VisualLoopClosureMonitor rejects cross-door aliasing (|dtheta| > 25 deg or drift > 2.0m)
+        from vlm.visual_align import VisualLoopClosureMonitor
+        vlc = VisualLoopClosureMonitor()
+        d_vec = [0.25] * 64
+        lms = [
+            {"id": 1, "label": "door", "persistence": "static", "position_xy": [0.0, 0.0], "first_seen_unix": 1.0, "visual_desc": d_vec},
+            {"id": 2, "label": "door", "persistence": "static", "position_xy": [8.0, 0.0], "first_seen_unix": 1.0, "visual_desc": d_vec},
+        ]
+        self.assertIsNotNone(vlc.check_revisit("door", (0.6, 0.0), d_vec, lms, 100.0))
+        # Bogus 3.5m distant match rejected by max_drift_m=2.0m
+        self.assertIsNone(vlc.check_revisit("door", (3.5, 0.0), d_vec, lms, 100.0))
+        # Bogus cross-door aliasing producing >25 deg SE2 yaw rotation rejected
+        lms_rot = lms + [{"id": 3, "label": "door", "persistence": "static", "position_xy": [2.0, 0.0], "first_seen_unix": 1.0, "visual_desc": d_vec}]
+        self.assertIsNone(vlc.check_revisit("door", (1.2, 1.5), d_vec, lms_rot, 100.0))
+
+        # 3l. Perimeter wall-gap LiDAR doorway detection (+90 deg outside front camera FOV) rejects table legs & detects real wall gap!
+        # Build 100x100 grid (0.1m res, origin (-5,-5)):
+        # Hallway free space y in [-1.5, +1.1] (rows 35..61), thick perimeter wall at y=+1.1..+1.3 (rows 61..63),
+        # 0.9m open door at x in [+1.0, +1.9] (cols 60..69), deep ray fan shooting out into gray exterior y=+1.3..+3.8 (rows 63..88),
+        # PLUS two isolated 1-pixel table legs 0.85m apart inside the hallway at (0.0, 0.0) & (0.85, 0.0) that MUST be rejected!
+        gw, gh, gres = 100, 100, 0.1
+        g = np.full((gh, gw), -1, dtype=np.int16)
+        g[35:61, 15:85] = 0       # explored hallway free space
+        g[61:63, 15:85] = 100     # solid perimeter wall at y=+1.1..+1.2m
+        g[61:63, 60:69] = 0       # 0.9m open doorway at x in [+1.0, +1.9]
+        g[63:88, 62:67] = 0       # deep white LiDAR ray fan shooting 2.5m into gray unknown exterior!
+        # Isolated table legs inside hallway (must NOT trigger false doorway!)
+        g[48, 45] = 100
+        g[48, 53] = 100
+        side_door = find_unvisited_lidar_doorways(
+            g.ravel().tolist(), gw, gh, gres, (-5.0, -5.0), (0.0, -0.5, 0.0), visited_bins={(0, -1)}
+        )
+        self.assertIsNotNone(side_door)
+        self.assertEqual(side_door["source"], "lidar_doorway")
+        self.assertGreater(side_door["door_xy"][1], 0.9)     # Found the REAL perimeter wall doorway, NOT the table legs at y=-0.2!
+        self.assertGreater(side_door["target_xy"][1], 2.2)   # Target pushes deep into the adjoining room!
+
+        # 3m. Gentle side-table repulsion glides smoothly forward instead of clipping Go2's 0.38m body when front is open
+        side_leg_sectors = {"front": 2.0, "front_left": 0.48, "left": 0.48, "rear": 2.0, "right": 2.5, "front_right": 2.2}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(side_leg_sectors, 0.5, None, 0.0, now_unix=now_u)
+        self.assertGreater(vx, 0.35)
+        self.assertLess(vyaw, -0.10)  # Gently steers right, away from left table leg!
+
+        # 3n. Auto-headlight hysteresis turns LED ON in dark hallway (luma < 65) and OFF in bright room (luma > 105)
+        import cv2
+        from ros2_rviz.go2_vlm_node import evaluate_auto_headlight
+        _, dark_jpg = cv2.imencode(".jpg", np.full((60, 80, 3), 25, dtype=np.uint8))
+        _, bright_jpg = cv2.imencode(".jpg", np.full((60, 80, 3), 180, dtype=np.uint8))
+        on, ds, bs, luma, chg = evaluate_auto_headlight(dark_jpg.tobytes(), False, 0, 0)
+        self.assertFalse(on)
+        self.assertEqual(ds, 1)
+        on, ds, bs, luma, chg = evaluate_auto_headlight(dark_jpg.tobytes(), on, ds, bs)
+        self.assertTrue(on)
+        self.assertTrue(chg)
+        for _ in range(3):
+            on, ds, bs, luma, chg = evaluate_auto_headlight(bright_jpg.tobytes(), on, ds, bs)
+        self.assertTrue(on)
+        on, ds, bs, luma, chg = evaluate_auto_headlight(bright_jpg.tobytes(), on, ds, bs)
+        self.assertFalse(on)
+        self.assertTrue(chg)
+
+        # 3o. Regression test: __MARK_OPEN_DOOR__ callback pins door[open] without crashing Go2SomaVLMNode
+        import threading
+        from types import SimpleNamespace
+        from std_msgs.msg import String as RosString
+        from vlm.semantic_map import SemanticMapStore
+        from ros2_rviz.go2_vlm_node import Go2SomaVLMNode
+        with tempfile.TemporaryDirectory() as td_door:
+            sem_store = SemanticMapStore(Path(td_door) / "semantic_map.yaml")
+            fused_called = []
+            logged_errors = []
+            dummy_node = SimpleNamespace(
+                _lock=threading.Lock(),
+                sem_map=sem_store,
+                _publish_fused_map_cb=lambda: fused_called.append(True),
+                get_logger=lambda: SimpleNamespace(info=lambda _m: None, error=lambda m: logged_errors.append(m)),
+            )
+            cmd_msg = RosString()
+            cmd_msg.data = json.dumps({"command": "__MARK_OPEN_DOOR__", "door_xy": [1.2, 2.3], "approach_xy": [0.5, 1.5]})
+            Go2SomaVLMNode._on_vlm_command(dummy_node, cmd_msg)
+            self.assertEqual(logged_errors, [])
+            self.assertEqual(len(fused_called), 1)
+            self.assertEqual(len(sem_store.landmarks), 1)
+            self.assertEqual(sem_store.landmarks[0]["label"], "door")
+            self.assertEqual(sem_store.landmarks[0]["state"], "open")
+
+        # 3p. Go2 physical footprint (nose=+0.36m, half_w=0.24m), doors-only squeeze (NO under-desk squeeze!),
+        #     backtrack retreat when boxed in, and verified open-door entry!
+        th_angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
+        th_ranges = np.full(360, 0.58, dtype=np.float64)
+        door_ray_mask = np.abs(th_angles) <= math.radians(46.0)
+        th_ranges[door_ray_mask] = 5.5
+        th_gap = analyze_doorway_gap_from_scan(
+            th_ranges.tolist(), float(th_angles[0]), float(th_angles[1] - th_angles[0]), target_bearing_rad=0.0
+        )
+        self.assertTrue(th_gap["gap_found"])
+        self.assertGreaterEqual(th_gap["gap_width_m"], 0.72)
+        self.assertFalse(th_gap["front_bumper_blocked"])
+
+        # Without a real door (open_door_bearing_rad=None) + VLM chair/table ahead -> NEVER squeezes into furniture!
+        open_desk_sectors = {"front": 1.15, "front_left": 0.90, "front_right": 0.90, "left": 1.2, "right": 1.2, "rear": 2.0}
+        chair_near_scene = {
+            "timestamp": now_u,
+            "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "projected_objects": [{"label": "chair", "state": "", "dist_m": 1.0, "x_norm": 0.5, "bbox_1000": [420, 500, 580, 820]}],
+            "hazards": [],
+        }
+        vx_f, vy_f, why_f = compute_slow_vlm_explore_cmd(
+            open_desk_sectors, 1.0, chair_near_scene, 0.05, now_unix=now_u, open_door_bearing_rad=None, doorway_gap=th_gap
+        )
+        self.assertEqual(why_f, "VLM_FURNITURE_AVOID_TURN")
+        self.assertEqual(vx_f, 0.0)
+
+        # Obstacle inside Go2's front LiDAR bumper box (x=0.45m, |y|<=0.19m -> only 9cm from LiDAR!) -> HARD LIDAR_BACKUP!
+        bumper_ranges = np.full(360, 3.0, dtype=np.float64)
+        bumper_ranges[np.abs(th_angles) <= math.radians(12.0)] = 0.45
+        bumper_gap = analyze_doorway_gap_from_scan(
+            bumper_ranges.tolist(), float(th_angles[0]), float(th_angles[1] - th_angles[0]), target_bearing_rad=0.0
+        )
+        self.assertTrue(bumper_gap["front_bumper_blocked"])
+        self.assertTrue(bumper_gap["rear_clear"])
+        vx_b, vy_b, why_b = compute_slow_vlm_explore_cmd(
+            {"front": 0.45, "front_left": 1.5, "front_right": 1.5, "left": 1.5, "right": 1.5, "rear": 2.5},
+            1.0, None, 0.0, now_unix=now_u, open_door_bearing_rad=0.0, doorway_gap=bumper_gap
+        )
+        self.assertEqual(why_b, "LIDAR_BACKUP")
+        self.assertLess(vx_b, -0.20)
+
+        # Boxed into tight chair/desk pocket (front=0.60m, tight sides 0.45m, clear rear) -> BACKTRACK_RETREAT backwards!
+        boxed_sectors = {"front": 0.60, "front_left": 0.45, "front_right": 0.45, "left": 0.50, "right": 0.50, "rear": 2.5}
+        vx_bt, vy_bt, why_bt = compute_slow_vlm_explore_cmd(
+            boxed_sectors, 1.0, None, 0.0, now_unix=now_u, open_door_bearing_rad=None, doorway_gap=None
+        )
+        self.assertEqual(why_bt, "BACKTRACK_RETREAT")
+        self.assertLess(vx_bt, -0.20)
+
+        # Verified open door with clear bumper + wide jambs (>=0.56m) + NO furniture -> OPEN_DOOR_SQUEEZE!
+        vx_sq, vy_sq, why_sq = compute_slow_vlm_explore_cmd(
+            {"front": 0.68, "front_left": 0.58, "front_right": 0.58, "left": 0.70, "right": 0.70, "rear": 2.0},
+            1.0, door_scene, 0.0, now_unix=now_u, open_door_bearing_rad=0.05, doorway_gap=th_gap
+        )
+        self.assertEqual(why_sq, "OPEN_DOOR_SQUEEZE")
+        self.assertAlmostEqual(vx_sq, 0.26, places=2)
+
+        # 3q. Long-LiDAR new-space discovery + strict VLM+LiDAR mutual agreement for doors!
+        from ros2_rviz.go2_vlm_explorer import find_longest_clear_lidar_bearing
+        ll_ranges = np.full(360, 2.0, dtype=np.float64)
+        # Wide clear 8.5m unvisited corridor at +60 deg
+        ll_mask = np.abs(th_angles - math.radians(60.0)) <= math.radians(20.0)
+        ll_ranges[ll_mask] = 8.5
+        ll_res = find_longest_clear_lidar_bearing(
+            ll_ranges.tolist(), float(th_angles[0]), float(th_angles[1] - th_angles[0]), robot_xy_yaw=(0.0, 0.0, 0.0)
+        )
+        self.assertIsNotNone(ll_res)
+        self.assertAlmostEqual(ll_res[0], math.radians(60.0), delta=0.25)
+        self.assertGreaterEqual(ll_res[1], 8.0)
+
+        # VLM-only grounded open door in wide-open room (NO LiDAR doorframe flanks) -> REJECTED!
+        open_room_ranges = [4.5] * 360
+        no_jamb_door = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "open", "x_norm": 0.5, "approx_dist_m": 2.5, "bbox_1000": [380, 150, 620, 880]}],
+            open_room_ranges,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(no_jamb_door), 0)
+        # Same VLM open door WITH flanking LiDAR doorframe walls -> ACCEPTED (both VLM + LiDAR agree)!
+        jamb_door_ranges = [1.8 if abs(ang_min + i * ang_inc) > math.radians(10.0) else 4.5 for i in range(360)]
+        ok_jamb_door = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "open", "x_norm": 0.5, "approx_dist_m": 2.5, "bbox_1000": [380, 150, 620, 880]}],
+            jamb_door_ranges,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(ok_jamb_door), 1)
+        self.assertEqual(ok_jamb_door[0]["state"], "open")
+
+        # 3r. Dynamic VLM-confirmed straight hallway completion + front-paw 0.46m self-filter ghost rejection!
+        from ros2_rviz.go2_rviz_bridge import extract_wall_points_odom, filter_robot_self_points
+        paw_ghost = np.array([[0.46, 0.02, -0.18], [2.50, 0.0, 0.20]], dtype=np.float32)
+        self.assertEqual(filter_robot_self_points(paw_ghost).shape[0], 1)
+        self.assertEqual(extract_wall_points_odom(paw_ghost, robot_z=0.0).shape[0], 1)
+
+        # VLM confirms empty straight hallway ahead (38% floor, narrow_front=3.5m) even with wide-cone wall graze (0.45m)
+        # AND a rear frontier behind Go2 (+2.8 rad) -> MUST keep cruising forward to complete the corridor!
+        hall_scene = {
+            "timestamp": now_u,
+            "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "floor_path": {"polygon_area_fraction": 0.38, "polygon_center_uv": [0.50, 0.72]},
+            "projected_objects": [],
+            "hazards": [],
+        }
+        hall_gap = {"valid_scan": True, "narrow_front_m": 3.5, "front_bumper_blocked": False, "rear_clear": True, "gap_found": True, "gap_width_m": 1.3}
+        graze_sectors = {"front": 0.45, "front_left": 0.75, "front_right": 0.85, "left": 0.90, "right": 0.90, "rear": 4.0}
+        vx_h, vy_h, why_h = compute_slow_vlm_explore_cmd(
+            graze_sectors, 1.0, hall_scene, 2.8, now_unix=now_u, doorway_gap=hall_gap
+        )
+        self.assertEqual(why_h, "VLM_CORRIDOR_CRUISE")
+        self.assertGreater(vx_h, 0.24)
+
+        # 3s. Pass-1 visited_targets exclusion pushes frontier planner into large uncovered space instead of looping!
+        # Grid 120x120 (0.1m res, origin (-6,-6)): free hallway x in [-5, +5], y in [-1, +1];
+        # small frontier near already-visited target T1 at (-3.0, +1.0), vs LARGE uncovered room at (+3.5, +1.0..+5.5)
+        fg = np.full((120, 120), -1, dtype=np.int16)
+        fg[50:70, 10:110] = 0       # explored corridor y in [-1, +1]
+        fg[70:74, 15:45] = 0        # small already-explored alcove around (-3.0, +1.2)
+        f_pick = find_best_frontier_bearing(
+            fg.ravel().tolist(), 120, 120, 0.1, (-6.0, -6.0), (0.0, 0.0, 0.0),
+            visited_targets=[(-3.0, 1.0), (-2.0, 0.0)],
+        )
+        self.assertIsNotNone(f_pick)
+        self.assertGreater(f_pick[0], 0.5)  # Picks the LARGE uncovered +X side, NOT the already-visited -X target!
+        # Skipping that obstructed frontier (after 2 avoids) MUST immediately select an alternate open frontier!
+        f_alt = find_best_frontier_bearing(
+            fg.ravel().tolist(), 120, 120, 0.1, (-6.0, -6.0), (0.0, 0.0, 0.0),
+            skipped_frontiers=[(f_pick[0], f_pick[1])],
+        )
+        self.assertIsNotNone(f_alt)
+        self.assertGreaterEqual(math.hypot(f_alt[0] - f_pick[0], f_alt[1] - f_pick[1]), 2.4)
+
+        # 3t. Wall-free BFS routing (for LOOP_RETURN / around-corner corridors) + wide rear-wall reverse safety!
+        from ros2_rviz.go2_vlm_explorer import compute_grid_bfs_next_waypoint
+        # L-shaped corridor: vertical shaft x in [0, 1.5], y in [0, 5]; top branch x in [0, 5], y in [3.5, 5]; solid wall blocking direct diagonal!
+        bg = np.full((60, 60), 100, dtype=np.int16)
+        bg[5:55, 5:20] = 0    # vertical hallway up +Y
+        bg[38:53, 5:55] = 0   # horizontal hallway right +X
+        wp = compute_grid_bfs_next_waypoint(bg.ravel().tolist(), 60, 60, 0.1, (0.0, 0.0), (1.2, 1.0), (4.8, 4.5))
+        self.assertIsNotNone(wp)
+        self.assertLess(wp[0], 2.2)      # Stays inside vertical hallway (does NOT steer straight through solid wall at x=2.5!)
+        self.assertGreater(wp[1], 2.0)   # Heads up +Y toward the corner first!
+
+        # Rear wall at 0.62m behind Go2 -> rear_clear MUST be False so Go2 never backs blindly into a wall!
+        rw_ranges = np.full(360, 3.0, dtype=np.float64)
+        rw_ranges[np.abs(th_angles) >= math.radians(160.0)] = 0.62
+        rw_gap = analyze_doorway_gap_from_scan(rw_ranges.tolist(), float(th_angles[0]), float(th_angles[1] - th_angles[0]))
+        self.assertFalse(rw_gap["rear_clear"])
+
+        # Closed door on low cabinet / full blank wall rejected by geometry check; 1-frame closed door held pending
+        bad_cab = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "closed", "x_norm": 0.5, "approx_dist_m": 2.0, "bbox_1000": [400, 520, 600, 720]}],
+            ranges_oblique,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(bad_cab), 0)
+        bad_wall = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "closed", "x_norm": 0.5, "approx_dist_m": 2.0, "bbox_1000": [100, 100, 900, 900]}],
+            ranges_oblique,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(bad_wall), 0)
+
+        from vlm.semantic_map import SemanticMapStore
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SemanticMapStore(semantic_yaml_path=Path(tmp) / "sem.yaml", min_confirm_observations=2)
+            r_closed_1 = store.upsert_landmark("door", (2.0, 0.0), (0.0, 0.0), state="closed")
+            self.assertTrue(r_closed_1.get("pending_confirmation"))  # Single-frame closed door NOT pinned yet!
+            r_closed_2 = store.upsert_landmark("door", (2.1, 0.0), (0.0, 0.0), state="closed")
+            self.assertFalse(r_closed_2.get("pending_confirmation", False))
+            # Flipping a confirmed CLOSED door back to OPEN requires 2 consecutive verified open sightings!
+            r_flip_1 = store.upsert_landmark("door", (2.1, 0.0), (0.0, 0.0), state="open")
+            self.assertEqual(r_flip_1["state"], "closed")
+            self.assertTrue(r_flip_1.get("open_flip_pending", False))
+            r_flip_2 = store.upsert_landmark("door", (2.1, 0.0), (0.0, 0.0), state="open")
+            self.assertEqual(r_flip_2["state"], "open")
+            self.assertEqual(r_flip_2["state_change"], "closed->open")
+            r_open_1 = store.upsert_landmark("door", (5.0, 0.0), (3.0, 0.0), state="open")
+            self.assertFalse(r_open_1.get("pending_confirmation", False))  # Open door still pins on 1st sighting!
+            # 3u. Close-up (<1.65m) VLM mislabeling of swung-open door leaf as 'closed' MUST NOT overwrite an OPEN door!
+            r_close_flip = store.upsert_landmark("door", (5.2, 0.1), (4.4, 0.0), state="closed")
+            self.assertEqual(r_close_flip["state"], "open")
+            self.assertTrue(r_close_flip.get("close_up_closed_ignored", False))
+
+        # Close-up VLM says door(closed) at 1.1m, but LiDAR shoots 4.2m straight between jambs at +-44 deg -> OPEN!
+        close_jamb_ranges = [1.0 if abs(ang_min + i * ang_inc) >= math.radians(38.0) else 4.2 for i in range(360)]
+        reclass_open = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "closed", "x_norm": 0.5, "approx_dist_m": 1.1, "bbox_1000": [350, 120, 650, 880]}],
+            close_jamb_ranges,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(reclass_open), 1)
+        self.assertEqual(reclass_open[0]["state"], "open")
+        self.assertEqual(reclass_open[0].get("door_state_override"), "vlm_closed_lidar_open")
+
+        # Glass door MUST ALWAYS remain closed even when LiDAR passes straight through it!
+        from vlm.sensor_context import resolve_door_open_state
+        self.assertEqual(resolve_door_open_state("glass_door", "closed", 0.5, 1.1, close_jamb_ranges, ang_min, ang_inc), "closed")
+        # Recessed CLOSED door at 2.3m in a narrow corridor (side walls at 1.0m at +-44 deg) MUST stay CLOSED!
+        recessed_closed_ranges = [1.0 if abs(ang_min + i * ang_inc) >= math.radians(38.0) else 2.3 for i in range(360)]
+        self.assertEqual(resolve_door_open_state("door", "closed", 0.5, 1.3, recessed_closed_ranges, ang_min, ang_inc), "closed")
+
+        # Standing in an open doorway threshold (front=0.54m jamb graze, narrow=3.8m, gap=0.81m) with false close-up
+        # VLM door(closed) MUST walk straight through (NOT CORRIDOR_UTURN or VLM_CLOSED_DOOR_TURN)!
+        jamb_sectors = {"front": 0.54, "front_left": 0.50, "front_right": 0.50, "left": 0.50, "right": 0.50, "rear": 3.0}
+        open_thresh_gap = {
+            "valid_scan": True, "narrow_front_m": 3.80, "front_bumper_blocked": False, "rear_clear": True,
+            "gap_found": True, "gap_width_m": 0.81, "gap_bearing_rad": 0.02, "gap_center_front_m": 3.80,
+        }
+        false_closed_scene = {
+            "timestamp": now_u,
+            "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "floor_path": {"polygon_area_fraction": 0.17, "polygon_center_uv": [0.50, 0.72]},
+            "projected_objects": [{"label": "door", "state": "closed", "x_norm": 0.50, "dist_m": 1.10}],
+            "hazards": [],
+        }
+        vx_o, vy_o, why_o = compute_slow_vlm_explore_cmd(
+            jamb_sectors, 1.0, false_closed_scene, 0.0, now_unix=now_u, doorway_gap=open_thresh_gap
+        )
+        self.assertGreater(vx_o, 0.20)
+        self.assertNotIn(why_o, ("CORRIDOR_UTURN", "VLM_CLOSED_DOOR_TURN", "LIDAR_AVOID_TURN"))
+
+        # Same LiDAR scan with a glass_door ahead MUST still turn away!
+        glass_scene = dict(false_closed_scene, projected_objects=[{"label": "glass_door", "state": "closed", "x_norm": 0.50, "dist_m": 1.10}])
+        vx_g, vy_g, why_g = compute_slow_vlm_explore_cmd(
+            {"front": 2.5, "front_left": 1.5, "front_right": 1.5, "left": 1.5, "right": 1.5, "rear": 3.0},
+            1.0, glass_scene, 0.0, now_unix=now_u, doorway_gap=open_thresh_gap
+        )
+        self.assertEqual(why_g, "VLM_CLOSED_DOOR_TURN")
+
+        # 3v. Wide-open clear corridor straight ahead (front=3.3m, narrow=6.7m, gap=2.5m) with floor=0% and rear frontier
+        # MUST keep walking forward (LONG_LIDAR_EXPLORE) instead of spinning 180 deg around (FRONTIER_WALK_TURN)!
+        zero_floor_scene = {"timestamp": now_u, "cognitive_action": "CONTINUE_AUTONOMOUS", "projected_objects": [], "hazards": []}
+        clear_corr_gap = {
+            "valid_scan": True, "narrow_front_m": 6.70, "front_bumper_blocked": False, "rear_clear": True,
+            "gap_found": True, "gap_width_m": 2.54, "gap_bearing_rad": 0.02, "gap_center_front_m": 6.70,
+        }
+        vx_c, vy_c, why_c = compute_slow_vlm_explore_cmd(
+            {"front": 3.31, "front_left": 1.6, "front_right": 1.6, "left": 1.6, "right": 1.6, "rear": 3.0},
+            1.0, zero_floor_scene, 2.4, now_unix=now_u, doorway_gap=clear_corr_gap, long_lidar_bearing_rad=0.05
+        )
+        self.assertEqual(why_c, "LONG_LIDAR_EXPLORE")
+        self.assertGreater(vx_c, 0.30)
+
+        # Noisy VLM door bearing (+0.72 rad) vs real LiDAR gap (-0.05 rad, gap=0.98m) stays in OPEN_DOOR_SQUEEZE centered on gap!
+        noisy_door_gap = {
+            "valid_scan": True, "narrow_front_m": 1.40, "front_bumper_blocked": False, "rear_clear": True,
+            "gap_found": True, "gap_width_m": 0.98, "gap_bearing_rad": -0.05, "gap_center_front_m": 2.20,
+        }
+        vx_sq, vy_sq, why_sq = compute_slow_vlm_explore_cmd(
+            {"front": 0.89, "front_left": 0.65, "front_right": 0.65, "left": 0.65, "right": 0.65, "rear": 3.0},
+            1.0, zero_floor_scene, 0.0, now_unix=now_u, open_door_bearing_rad=0.72, doorway_gap=noisy_door_gap
+        )
+        self.assertEqual(why_sq, "OPEN_DOOR_SQUEEZE")
+        self.assertGreater(vx_sq, 0.20)
+        self.assertLess(abs(vy_sq), 0.15)
+
+        # 3w. Raw VLM furniture obstacles (vlm_obstacles) catch chairs/tables even when 2D LiDAR shoots underneath!
+        # Dense '5x chair' cluster with projected_objects=[] and floor=0% MUST trigger VLM_FURNITURE_AVOID_TURN!
+        chair_cluster_scene = {
+            "timestamp": now_u,
+            "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "projected_objects": [],
+            "vlm_obstacles": [
+                {"label": "chair", "x_norm": 0.35, "approx_dist_m": 1.6, "bbox_1000": [220, 380, 480, 720]},
+                {"label": "chair", "x_norm": 0.62, "approx_dist_m": 1.8, "bbox_1000": [500, 390, 740, 700]},
+            ],
+            "hazards": [],
+        }
+        vx_fc, vy_fc, why_fc = compute_slow_vlm_explore_cmd(
+            {"front": 1.5, "front_left": 1.2, "front_right": 1.2, "left": 1.2, "right": 1.2, "rear": 3.0},
+            1.0, chair_cluster_scene, 0.0, now_unix=now_u, doorway_gap=clear_corr_gap
+        )
+        self.assertEqual(why_fc, "VLM_FURNITURE_AVOID_TURN")
+        self.assertEqual(vx_fc, 0.0)
+
+        # Distant side chair (3.0m) in a clear hallway (floor=35%) MUST NOT falsely trigger furniture avoid!
+        far_chair_scene = {
+            "timestamp": now_u,
+            "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "floor_path": {"polygon_area_fraction": 0.35, "polygon_center_uv": [0.50, 0.72]},
+            "projected_objects": [],
+            "vlm_obstacles": [{"label": "chair", "x_norm": 0.85, "approx_dist_m": 3.0, "bbox_1000": [760, 280, 940, 460]}],
+            "hazards": [],
+        }
+        vx_ok, vy_ok, why_ok = compute_slow_vlm_explore_cmd(
+            {"front": 3.0, "front_left": 1.5, "front_right": 1.5, "left": 1.5, "right": 1.5, "rear": 3.0},
+            1.0, far_chair_scene, 0.0, now_unix=now_u, doorway_gap=clear_corr_gap
+        )
+        self.assertGreater(vx_ok, 0.30)
+
+        # 3x. Never break latched LIDAR_AVOID_TURN (-0.72) into opposite FRONTIER_WALK_TURN (+0.72) while front=0.55m!
+        vx_pp, vy_pp, why_pp = compute_slow_vlm_explore_cmd(
+            {"front": 0.55, "front_left": 0.80, "front_right": 0.80, "left": 0.80, "right": 0.80, "rear": 3.0},
+            1.0, zero_floor_scene, +1.8, now_unix=now_u, latched_turn_dir=-1.0, doorway_gap=open_thresh_gap
+        )
+        self.assertEqual(why_pp, "LIDAR_AVOID_TURN")
+        self.assertLess(vy_pp, -0.5)
+
+        # 3y. Never VLM_CORRIDOR_CRUISE back into already-visited space (forward_is_visited=True) when explore goal is elsewhere!
+        vx_fv, vy_fv, why_fv = compute_slow_vlm_explore_cmd(
+            {"front": 2.6, "front_left": 1.6, "front_right": 1.6, "left": 1.6, "right": 1.6, "rear": 3.0},
+            1.0, hall_scene, +1.4, now_unix=now_u, doorway_gap=clear_corr_gap, forward_is_visited=True
+        )
+        self.assertEqual(why_fv, "FRONTIER_WALK_TURN")
+        self.assertGreater(vy_fv, 0.5)
+
+        # Stale VLM_FURNITURE_AVOID_TURN clears once Go2 has rotated >=0.45 rad away from the old VLM pose yaw!
+        stale_furn_scene = dict(chair_cluster_scene, pose={"frame": "map", "x": 0.0, "y": 0.0, "yaw": 0.0})
+        vx_sf, vy_sf, why_sf = compute_slow_vlm_explore_cmd(
+            {"front": 2.5, "front_left": 1.5, "front_right": 1.5, "left": 1.5, "right": 1.5, "rear": 3.0},
+            1.0, stale_furn_scene, 0.0, now_unix=now_u, doorway_gap=clear_corr_gap, robot_yaw_rad=0.60
+        )
+        self.assertNotEqual(why_sf, "VLM_FURNITURE_AVOID_TURN")
+        self.assertGreater(vx_sf, 0.25)
+
+    def test_lidar_vlm_fused_occupancy_grid(self) -> None:
+        from vlm.semantic_map import fuse_lidar_vlm_occupancy_grid
+
+        # 60x60 grid at 0.1m resolution covering [-3.0, +3.0] x [-3.0, +3.0]
+        w, h, res = 60, 60, 0.1
+        ox, oy = -3.0, -3.0
+        grid = np.zeros((h, w), dtype=np.int8)
+        # Unknown speckle band along y=0, x in [-1.0, +1.0], plus a solid LiDAR wall at x=2.0
+        grid[30, 20:40] = -1
+        grid[:, 50] = 100  # LiDAR wall at x = +2.0m
+
+        landmarks = [
+            {"label": "table", "category": "surface", "state": "none", "position_xy": [0.0, 1.5]},
+            {"label": "door", "category": "door", "state": "closed", "position_xy": [-1.5, 0.0], "approach_xy": [-0.5, 0.0]},
+            {"label": "door", "category": "door", "state": "open", "position_xy": [2.0, 0.0], "approach_xy": [1.0, 0.0]},
+        ]
+        hazards = [
+            {"hazard_type": "glass_barrier", "center_xy": [0.0, -1.5], "radius_m": 0.50},
+        ]
+        pathways = [
+            {"start_xy": [-1.0, 0.0], "end_xy": [1.0, 0.0], "width_m": 1.2},
+        ]
+
+        fused_flat, stats = fuse_lidar_vlm_occupancy_grid(
+            grid.ravel().tolist(), w, h, res, (ox, oy), landmarks, hazards, pathways=pathways
+        )
+        fused = np.asarray(fused_flat, dtype=np.int8).reshape((h, w))
+
+        self.assertEqual(stats["furniture_painted"], 1)
+        self.assertEqual(stats["closed_doors_sealed"], 1)
+        self.assertEqual(stats["open_doors_carved"], 1)
+        self.assertEqual(stats["hazards_painted"], 1)
+        self.assertEqual(stats["pathways_cleared"], 1)
+
+        # Table at (0.0, 1.5) -> col=30, row=45 is occupied (90)
+        self.assertEqual(int(fused[45, 30]), 90)
+        # Closed door at (-1.5, 0.0) -> col=15, row=30 is sealed (100)
+        self.assertEqual(int(fused[30, 15]), 100)
+        # Open door at (2.0, 0.0) -> col=50, row=30 carved open (0), while wall at (2.0, 2.0) col=50, row=50 stays 100
+        self.assertEqual(int(fused[30, 50]), 0)
+        self.assertEqual(int(fused[50, 50]), 100)
+        # Glass hazard at (0.0, -1.5) -> col=30, row=15 is painted (95)
+        self.assertEqual(int(fused[15, 30]), 95)
+        # Pathway unknown speckles along (0.0, 0.0) -> col=30, row=30 cleared to free (0)
+        self.assertEqual(int(fused[30, 30]), 0)
+
+    def test_staged_run_logs_saved_only_on_map_save(self) -> None:
+        from scripts.finalize_run_logs import append_jsonl, clear_staging_logs, finalize_saved_run_logs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            staging = tmp_dir / "staging"
+            out_root = tmp_dir / "saved_runs"
+            sem_yaml = tmp_dir / "semantic_map.yaml"
+            sem_yaml.write_text(
+                yaml.safe_dump({
+                    "landmarks": [
+                        {"id": 1, "label": "door", "state": "open", "position_xy": [2.0, 0.0]},
+                        {"id": 2, "label": "door", "state": "closed", "position_xy": [5.0, 0.0]},
+                        {"id": 3, "label": "table", "state": "none", "position_xy": [3.0, 1.0]},
+                    ],
+                    "temporary_landmarks": [{"id": 4, "label": "chair", "position_xy": [3.2, 1.2]}],
+                    "hazard_zones": [{"id": 1, "hazard_type": "slippery_floor", "center_xy": [1.0, 0.0]}],
+                    "pathways": [{"id": 1, "length_m": 6.2}],
+                }),
+                encoding="utf-8",
+            )
+
+            # 1. Aborted/unsaved run cleared before save -> nothing written to saved_runs/
+            append_jsonl(staging / "vlm_events.jsonl", {"timestamp_unix": 1000.0, "latency_ms": 2500.0})
+            clear_staging_logs(staging)
+            self.assertIsNone(finalize_saved_run_logs("aborted", staging_dir=staging, out_root=out_root))
+            self.assertFalse(out_root.exists())
+
+            # 2. Active run staged -> finalized only when map is saved
+            append_jsonl(
+                staging / "lidar_imu_metrics.jsonl",
+                {
+                    "timestamp_unix": 2000.0,
+                    "pose": {"frame": "map", "x": 0.0, "y": 0.0, "yaw": 0.0},
+                    "imu": {"tilt_deg": 1.2, "slip_detected": False},
+                    "lidar": {"min_range_m": 0.85, "sectors_m": {"front": 2.4}},
+                },
+            )
+            append_jsonl(
+                staging / "lidar_imu_metrics.jsonl",
+                {
+                    "timestamp_unix": 2010.0,
+                    "pose": {"frame": "map", "x": 4.0, "y": 3.0, "yaw": 0.2},
+                    "imu": {"tilt_deg": 4.5, "slip_detected": True},
+                    "lidar": {"min_range_m": 0.55, "sectors_m": {"front": 1.1}},
+                },
+            )
+            append_jsonl(
+                staging / "vlm_events.jsonl",
+                {
+                    "timestamp_unix": 2005.0,
+                    "vlm_seq": 1,
+                    "latency_ms": 2400.0,
+                    "room_type": "corridor",
+                    "cognitive_action": "CONTINUE_AUTONOMOUS",
+                    "confirmed_objects": [{"label": "door", "state": "open", "map_xy": [2.0, 0.0], "dist_m": 2.0}],
+                    "lidar_rejected": 2,
+                    "floor_path_area_frac": 0.35,
+                },
+            )
+            append_jsonl(
+                staging / "explorer_events.jsonl",
+                {"timestamp_unix": 2006.0, "reason": "OPEN_DOOR_SQUEEZE", "cmd_vx": 0.28, "cmd_vyaw": 0.02, "front_m": 0.68},
+            )
+
+            run_dir = finalize_saved_run_logs("office", staging_dir=staging, out_root=out_root, semantic_yaml=sem_yaml)
+            self.assertIsNotNone(run_dir)
+            self.assertTrue((run_dir / "vlm_events.jsonl").exists())
+            self.assertTrue((run_dir / "lidar_imu_metrics.jsonl").exists())
+            self.assertTrue((run_dir / "explorer_events.jsonl").exists())
+            self.assertTrue((run_dir / "semantic_map.yaml").exists())
+            self.assertTrue((run_dir / "metrics_summary.json").exists())
+            self.assertTrue((run_dir / "metrics_summary.md").exists())
+            # Staging cleaned after archive so next run starts fresh
+            self.assertFalse((staging / "vlm_events.jsonl").exists())
+
+            summary = json.loads((run_dir / "metrics_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["map_name"], "office")
+            self.assertAlmostEqual(summary["duration_sec"], 10.0, places=1)
+            self.assertAlmostEqual(summary["trajectory"]["total_distance_m"], 5.0, places=2)
+            self.assertEqual(summary["vlm"]["total_queries"], 1)
+            self.assertEqual(summary["vlm"]["lidar_rejected_total"], 2)
+            self.assertEqual(summary["vlm"]["confirmed_detections"]["door[open]"], 1)
+            self.assertEqual(summary["lidar_imu"]["imu_slip_samples"], 1)
+            self.assertAlmostEqual(summary["lidar_imu"]["front_clearance_min_m"], 1.1, places=2)
+            self.assertEqual(summary["semantic_map"]["open_doors"], 1)
+            self.assertEqual(summary["semantic_map"]["closed_doors"], 1)
+            self.assertEqual(summary["explorer"]["state_counts"]["OPEN_DOOR_SQUEEZE"], 1)
+
+    def test_vlm_go2_glass_door_furniture_dedup_and_handle_rule_bridge(self) -> None:
+        from vlm.vlm_client import LlamaCppQwen3VLMClient, VLMConfig, extract_json_object
+
+        # 1. Closed glass door maps to VERI-SOMA 'glass_door' + emits closed glass hazard,
+        #    while near-identical duplicate chairs (IoU >= 0.90) are suppressed and adjacent narrow door strips merge.
+        raw_arr = json.dumps([
+            ["closed glass door", 200, 100, 750, 900],
+            ["chair", 50, 500, 200, 800],
+            ["chair", 52, 501, 201, 799],
+            ["chair", 780, 500, 930, 800],
+        ])
+        parsed = extract_json_object(raw_arr)
+        objs = parsed["objects"]
+        glass_doors = [o for o in objs if o["label"] == "glass_door"]
+        chairs = [o for o in objs if o["label"] == "chair"]
+        self.assertEqual(len(glass_doors), 1)
+        self.assertEqual(glass_doors[0]["state"], "closed")
+        self.assertEqual(glass_doors[0].get("door_material"), "glass")
+        self.assertEqual(len(chairs), 2)  # duplicate suppressed, separate neighbor kept
+        self.assertEqual(parsed["object_quality"]["suppressed_count"], 1)
+        self.assertTrue(any(h["type"] == "glass_door" for h in parsed["hazards"]))
+
+        # 2. Adjacent narrow vertical door fragments merge via consolidate_door_fragments
+        frag_arr = json.dumps([
+            ["closed door", 300, 120, 420, 880],
+            ["closed door", 425, 122, 545, 878],
+        ])
+        parsed_frag = extract_json_object(frag_arr)
+        doors_frag = [o for o in parsed_frag["objects"] if o["label"] == "door"]
+        self.assertEqual(len(doors_frag), 1)
+        self.assertEqual(parsed_frag["door_assembly"]["group_count"], 1)
+
+        # 3. LlamaCppQwen3VLMClient runs parallel CPU handle rule without extra VLM calls
+        img = np.full((240, 320, 3), 180, dtype=np.uint8)
+        calls = {"n": 0}
+
+        class _FakeResp:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> Dict[str, Any]:
+                return {"choices": [{"finish_reason": "stop", "message": {"content": '[["open glass door",150,80,820,920]]'}}]}
+
+        def _fake_post(*_a: Any, **_kw: Any) -> _FakeResp:
+            calls["n"] += 1
+            return _FakeResp()
+
+        client = LlamaCppQwen3VLMClient(
+            VLMConfig(backend="llama_cpp", base_url="http://127.0.0.1:18080", enable_handle_rule=True),
+            post_fn=_fake_post,
+        )
+        res = client.query(img, "", "inspect")
+        self.assertTrue(res.ok)
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(res.parsed["objects"][0]["label"], "glass_door")
+        self.assertEqual(res.parsed["objects"][0]["state"], "open")
+        self.assertIn("handle_rule", res.parsed)
+        self.assertEqual(res.parsed["handle_rule"]["added_vlm_requests"], 0)
+        self.assertFalse(res.parsed["handle_rule"]["waited_for_cpu"])
+
 
 if __name__ == "__main__":
     unittest.main()

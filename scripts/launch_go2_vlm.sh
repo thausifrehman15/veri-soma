@@ -38,26 +38,53 @@ if ip link show "${IFACE}" >/dev/null 2>&1; then
 fi
 export OLLAMA_MAX_LOADED_MODELS="${OLLAMA_MAX_LOADED_MODELS:-1}"
 
-# Parse --backend / --url from CLI args so we auto-start Shiqi's CUDA llama-server for local llama_cpp
+# Parse --backend / --url / --auto-map from CLI args and strip stray whitespace-only args (e.g. copy-paste `\ `)
 BACKEND="llama_cpp"
 URL="http://127.0.0.1:18080"
-ARGS=("$@")
-for ((i=0; i<${#ARGS[@]}; i++)); do
-    case "${ARGS[$i]}" in
+HAS_COGFUSE=0
+HAS_POLICY=0
+CLEAN_ARGS=()
+RAW_ARGS=("$@")
+for ((i=0; i<${#RAW_ARGS[@]}; i++)); do
+    arg="${RAW_ARGS[$i]}"
+    # Drop whitespace-only tokens caused by accidental trailing space after '\' in shell copy-paste
+    if [[ -z "${arg//[[:space:]]/}" ]]; then
+        continue
+    fi
+    case "${arg}" in
+        --auto-map)
+            CLEAN_ARGS+=(--mode map --reset-map --keyframe-dist 0.35 --keyframe-yaw-deg 20 --periodic-sec 6)
+            continue
+            ;;
         --backend)
-            if (( i + 1 < ${#ARGS[@]} )); then BACKEND="${ARGS[$((i+1))]}"; fi
+            if (( i + 1 < ${#RAW_ARGS[@]} )); then BACKEND="${RAW_ARGS[$((i+1))]}"; fi
             ;;
         --backend=*)
-            BACKEND="${ARGS[$i]#--backend=}"
+            BACKEND="${arg#--backend=}"
             ;;
         --url)
-            if (( i + 1 < ${#ARGS[@]} )); then URL="${ARGS[$((i+1))]}"; fi
+            if (( i + 1 < ${#RAW_ARGS[@]} )); then URL="${RAW_ARGS[$((i+1))]}"; fi
             ;;
         --url=*)
-            URL="${ARGS[$i]#--url=}"
+            URL="${arg#--url=}"
+            ;;
+        --cogfuse-ckpt|--cogfuse-ckpt=*)
+            HAS_COGFUSE=1
+            ;;
+        --policy-ckpt|--policy-ckpt=*)
+            HAS_POLICY=1
             ;;
     esac
+    CLEAN_ARGS+=("${arg}")
 done
+
+# Auto-attach trained VERI-SOMA checkpoints if present and not explicitly specified
+if [ "${HAS_COGFUSE}" -eq 0 ] && [ -f "${REPO_ROOT}/checkpoints/cogfuse_world_model.pt" ]; then
+    CLEAN_ARGS+=(--cogfuse-ckpt "${REPO_ROOT}/checkpoints/cogfuse_world_model.pt")
+fi
+if [ "${HAS_POLICY}" -eq 0 ] && [ -f "${REPO_ROOT}/checkpoints/oversight_policy.pt" ]; then
+    CLEAN_ARGS+=(--policy-ckpt "${REPO_ROOT}/checkpoints/oversight_policy.pt")
+fi
 
 LLAMA_PID=""
 cleanup() {
@@ -89,45 +116,82 @@ if [ "${BACKEND}" = "llama_cpp" ] && [[ "${URL}" == http://127.0.0.1:* || "${URL
 
         mkdir -p "${REPO_ROOT}/runtime/pure_vlm/cache/cuda" "${REPO_ROOT}/runtime/pure_vlm/tmp" "${REPO_ROOT}/logs"
         LOG_FILE="${REPO_ROOT}/logs/qwen3_llama_server.log"
-        echo "[launch_go2_vlm] Starting Shiqi's CUDA Qwen3-VL-2B (${QUANT} + FP16 mmproj) on ${URL}..."
-        CUDA_CACHE_PATH="${REPO_ROOT}/runtime/pure_vlm/cache/cuda" \
-        XDG_CACHE_HOME="${REPO_ROOT}/runtime/pure_vlm/cache" \
-        TMPDIR="${REPO_ROOT}/runtime/pure_vlm/tmp" \
-        "${SERVER_BIN}" \
-            -m "${MODEL_GGUF}" \
-            --mmproj "${MMPROJ_GGUF}" \
-            --host 127.0.0.1 \
-            --port "${PORT}" \
-            --alias qwen3vl-2b \
-            --parallel 1 \
-            -c 4096 \
-            -t 6 \
-            -ngl 99 \
-            --device CUDA0 \
-            --mmproj-device CUDA0 \
-            --cache-ram 0 \
-            --image-min-tokens 64 \
-            --image-max-tokens "${VLM_IMAGE_MAX_TOKENS:-512}" \
-            -fa on \
-            --log-colors off \
-            >"${LOG_FILE}" 2>&1 &
-        LLAMA_PID=$!
+
+        start_llama_attempt() {
+            local gguf="$1"
+            local ctx="$2"
+            local mm_mode="$3"
+            local label="$4"
+            local mm_args=()
+            if [ "${mm_mode}" = "cuda" ]; then
+                mm_args=(--mmproj-device CUDA0)
+            else
+                mm_args=(--no-mmproj-offload)
+            fi
+            echo "[launch_go2_vlm] Starting Shiqi's CUDA Qwen3-VL-2B (${label}) on ${URL}..."
+            CUDA_CACHE_PATH="${REPO_ROOT}/runtime/pure_vlm/cache/cuda" \
+            XDG_CACHE_HOME="${REPO_ROOT}/runtime/pure_vlm/cache" \
+            TMPDIR="${REPO_ROOT}/runtime/pure_vlm/tmp" \
+            "${SERVER_BIN}" \
+                -m "${gguf}" \
+                --mmproj "${MMPROJ_GGUF}" \
+                --host 127.0.0.1 \
+                --port "${PORT}" \
+                --alias qwen3vl-2b \
+                --parallel 1 \
+                -c "${ctx}" \
+                -t 6 \
+                -ngl 99 \
+                --device CUDA0 \
+                "${mm_args[@]}" \
+                --cache-ram 0 \
+                --cache-type-k q8_0 \
+                --cache-type-v q8_0 \
+                --image-min-tokens 64 \
+                --image-max-tokens "${VLM_IMAGE_MAX_TOKENS:-384}" \
+                -fa on \
+                --log-colors off \
+                >"${LOG_FILE}" 2>&1 &
+            LLAMA_PID=$!
+
+            for ((w=0; w<180; w++)); do
+                if ! kill -0 "${LLAMA_PID}" 2>/dev/null; then
+                    return 1
+                fi
+                if curl -sf --max-time 2 "${URL%/}/health" >/dev/null 2>&1; then
+                    return 0
+                fi
+                sleep 0.5
+            done
+            kill "${LLAMA_PID}" 2>/dev/null || true
+            return 2
+        }
 
         READY=0
-        for ((w=0; w<180; w++)); do
-            if ! kill -0 "${LLAMA_PID}" 2>/dev/null; then
-                echo "[launch_go2_vlm] llama-server exited unexpectedly; tail of ${LOG_FILE}:" >&2
-                tail -n 30 "${LOG_FILE}" >&2 || true
-                exit 1
+        if start_llama_attempt "${MODEL_GGUF}" "${VLM_CTX:-4096}" "cuda" "${QUANT} + FP16 mmproj"; then
+            READY=1
+        elif grep -qiE "out of memory|cudaMalloc failed|NvMapMemAlloc" "${LOG_FILE}" 2>/dev/null; then
+            echo "[launch_go2_vlm] CUDA OOM with ${QUANT} (unified RAM tight alongside Nav2/SLAM) — retrying with low-VRAM fallback..." >&2
+            Q4_GGUF="${MODEL_DIR}/Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+            FB_GGUF="${MODEL_GGUF}"
+            FB_TAG="${QUANT}"
+            if [ -f "${Q4_GGUF}" ]; then
+                FB_GGUF="${Q4_GGUF}"
+                FB_TAG="Q4_K_M"
             fi
-            if curl -sf --max-time 2 "${URL%/}/health" >/dev/null 2>&1; then
+            if start_llama_attempt "${FB_GGUF}" "2048" "cuda" "${FB_TAG} + FP16 mmproj, ctx=2048"; then
                 READY=1
-                break
+            elif grep -qiE "out of memory|cudaMalloc failed|NvMapMemAlloc" "${LOG_FILE}" 2>/dev/null; then
+                echo "[launch_go2_vlm] Retrying ${FB_TAG} with CPU mmproj offload (--no-mmproj-offload) to bypass Jetson NvMap fragmentation..." >&2
+                if start_llama_attempt "${FB_GGUF}" "2048" "cpu" "${FB_TAG} + CPU mmproj, ctx=2048"; then
+                    READY=1
+                fi
             fi
-            sleep 0.5
-        done
+        fi
+
         if [ "${READY}" -ne 1 ]; then
-            echo "[launch_go2_vlm] Timed out waiting for CUDA Qwen3-VL llama-server on ${URL}." >&2
+            echo "[launch_go2_vlm] llama-server failed to start; tail of ${LOG_FILE}:" >&2
+            tail -n 30 "${LOG_FILE}" >&2 || true
             exit 1
         fi
         echo "[launch_go2_vlm] CUDA Qwen3-VL-2B ready on ${URL} (log: ${LOG_FILE})."
@@ -136,4 +200,4 @@ if [ "${BACKEND}" = "llama_cpp" ] && [[ "${URL}" == http://127.0.0.1:* || "${URL
     fi
 fi
 
-python3 "${REPO_ROOT}/ros2_rviz/go2_vlm_node.py" "$@"
+python3 "${REPO_ROOT}/ros2_rviz/go2_vlm_node.py" "${CLEAN_ARGS[@]}"

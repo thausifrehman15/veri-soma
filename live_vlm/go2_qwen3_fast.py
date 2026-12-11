@@ -1,6 +1,7 @@
 """Qwen3 inference worker using the camera owner's atomic latest-frame slot."""
 import argparse,base64,hashlib,io,json,os,signal,socket,subprocess,sys,threading,time,urllib.request
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'live_vlm'),str(ROOT/'camera_sdk')]
@@ -8,8 +9,11 @@ from go2_live_vlm import parser as base_parser,runtime_spec,json_request
 from go2_vlm_timings import backend_breakdown
 from qwen3_fourclass import request,parse,SCENE_LABELS,PROFILES
 from qwen3_stream import stream_completion
-from qwen3_door_layout import non_overlapping_doors
+from qwen3_door_layout import non_overlapping_doors,consolidate_door_fragments
+from qwen3_object_quality import distinct_furniture
 from qwen3_floor_region import refine_floor
+from qwen3_entry_refinement import frame_request,refinement_reason,apply_frame_refinement
+from qwen3_handle_rule import scene_handle_evidence,finish_handle_future,warm_handle_rule
 from go2_vlm_stability import StaticInferenceGate
 from go2_fast_preview import atomic
 
@@ -65,12 +69,17 @@ class Qwen3Server:
             try:self.process.wait(timeout=12)
             except subprocess.TimeoutExpired:self.process.kill();self.process.wait()
     def __exit__(self,*unused):self.close()
-    def infer(self,jpeg,profile,max_objects=4,max_tokens=160,on_update=None):
+    def infer(self,jpeg,profile,max_objects=4,max_tokens=160,on_update=None,frame_only=False):
         with Image.open(io.BytesIO(jpeg)) as image:width,height=image.size
-        payload=request(base64.b64encode(jpeg).decode(),profile,max_objects,max_tokens)
+        primary_entry=os.environ.get('VLM_PRIMARY_ENTRY','0')=='1' and profile in ('door_label_four','scene_path')
+        if frame_only and (profile!='array_four' or max_objects!=1):raise ValueError('Entry-frame requests need array_four with one object')
+        payload=(frame_request(base64.b64encode(jpeg).decode()) if frame_only else
+                 request(base64.b64encode(jpeg).decode(),profile,max_objects,max_tokens,primary_entry=primary_entry))
         payload['model']=self.alias
         header={'model':self.model_name,'profile':profile,'image_max_tokens':self.budget,
                 'max_objects':max_objects,'max_output_tokens':max_tokens,
+                'door_scope':'nearest_complete_entry' if primary_entry else 'all_visible_entries',
+                'task':'entry_frame' if frame_only else 'general_scene',
                 'input_sha256':hashlib.sha256(jpeg).hexdigest()}
         if on_update is not None:
             result=stream_completion(self.opener,self.url+'/v1/chat/completions',payload,profile,width,height,
@@ -79,8 +88,7 @@ class Qwen3Server:
                     'temperature_c':telemetry()}
         start=time.monotonic();response=json_request(self.opener,self.url+'/v1/chat/completions',payload,120);wall=time.monotonic()-start
         choice=response['choices'][0];raw=choice['message']['content']
-        r={'model':self.model_name,'profile':profile,'image_max_tokens':self.budget,'max_objects':max_objects,'max_output_tokens':max_tokens,
-           'input_sha256':hashlib.sha256(jpeg).hexdigest(),'raw_reply':raw,'finish_reason':choice.get('finish_reason'),'inference_s':wall,'timings':response.get('timings'),'usage':response.get('usage'),
+        r={**header,'raw_reply':raw,'finish_reason':choice.get('finish_reason'),'inference_s':wall,'timings':response.get('timings'),'usage':response.get('usage'),
            'backend_breakdown_ms':backend_breakdown(self.output/'backend.log',response.get('timings')),'temperature_c':telemetry(),'status':'ok','detections':[],
            'is_final':True,'streaming':False,'first_box_s':None}
         try:r['detections']=parse(raw,profile,width,height,finish_reason=r['finish_reason'],max_objects=max_objects)
@@ -89,7 +97,11 @@ class Qwen3Server:
 
 def publish(view,r,jpeg):
     visible=dict(r)
-    visible['detections'],visible['door_layout']=non_overlapping_doors([d for d in r['detections'] if d['label'] in SCENE_LABELS])
+    with Image.open(io.BytesIO(jpeg)) as image:width,height=image.size
+    distinct,visible['object_quality']=distinct_furniture([d for d in r['detections'] if d['label'] in SCENE_LABELS])
+    grouped,visible['door_assembly']=consolidate_door_fragments(distinct,width,height)
+    visible['detections'],visible['door_layout']=non_overlapping_doors(grouped)
+    visible['door_layout']['input_space']='after_fragment_grouping'
     if r.get('profile')=='scene_path':
         visible['detections'],visible['floor_refinement']=refine_floor(jpeg,visible['detections'])
     visible['raw_detection_count']=len(r['detections'])
@@ -127,7 +139,11 @@ def main():
     def finish(*unused):stop.set();server.close()
     for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,finish)
     last=0;count=0;gate=StaticInferenceGate();displayed=None;successful=None;skipped=0;held_at=0
-    with server:
+    entry_refinement=os.environ.get('VLM_ENTRY_REFINEMENT','1')=='1'
+    handle_enabled=os.environ.get('VLM_HANDLE_RULE','1')=='1' and args.profile in ('door_state_four','door_label_four','scene_path','scene_polygon')
+    if handle_enabled:warm_handle_rule()
+    last_handle_job=None
+    with ThreadPoolExecutor(max_workers=1,thread_name_prefix='joined-handle') as handle_pool, server:
         with (out/'events.jsonl').open('w') as events:
             while not stop.is_set():
                 try:
@@ -151,19 +167,44 @@ def main():
                         print('STATIC_RESUMED: scene changed',flush=True)
                     skipped=0
                     phase='Live Qwen3 '+args.model_size.upper()+(' / objects + visible path' if args.profile in ('scene_path','scene_polygon') else ' / four classes')
+                    if os.environ.get('VLM_PRIMARY_ENTRY','0')=='1' and args.profile in ('door_label_four','scene_path'):phase+=' / primary complete doorway'
                     if server.server_binary is not None:phase+=' / candidate engine'
+                    frame_started=time.monotonic();first_visible=None
+                    handle_job=None
+                    if handle_enabled and (last_handle_job is None or last_handle_job.done()):
+                        handle_job=last_handle_job=handle_pool.submit(scene_handle_evidence,jpeg)
                     def update(r):
-                        nonlocal displayed
+                        nonlocal displayed,first_visible
                         if stop.is_set():return
                         r.update(source_mode='live_camera',input_sequence=sequence,input_received_monotonic_ns=frame['received_monotonic_ns'],phase=phase)
                         r['event']='recognition_complete' if r.get('is_final',True) else ('box_update' if r['detections'] else 'recognition_start')
-                        shown,shown_jpeg=display_update(r,jpeg,displayed)
+                        display_record=r
+                        if entry_refinement and r.get('is_final') is False and refinement_reason(r['detections'],frame['width'],frame['height']):
+                            display_record=dict(r,detections=[d for d in r['detections'] if d['label']!='door'],
+                                                door_refinement={'status':'pending','source':'same_image_vlm_frame_localization'})
+                        if display_record['detections'] and first_visible is None:first_visible=time.monotonic()-frame_started
+                        r['first_visible_box_s']=first_visible
+                        display_record['first_visible_box_s']=first_visible
+                        shown,shown_jpeg=display_update(display_record,jpeg,displayed)
                         publish(view,shown,shown_jpeg);displayed=(shown,shown_jpeg)
                         events.write(json.dumps(r)+'\n');events.flush()
                     r=server.infer(jpeg,args.profile,max_objects=5 if args.profile in ('scene_path','scene_polygon') else 4,
                                    max_tokens=192 if args.profile=='scene_polygon' else 160,
                                    on_update=update if args.stream_results else None);count+=1
                     if stop.is_set():break
+                    reason=refinement_reason(r['detections'],frame['width'],frame['height']) if r['status']=='ok' and entry_refinement else None
+                    if reason:
+                        update(dict(r,is_final=False,door_refinement={'status':'pending','reason':reason}))
+                        started=time.monotonic()
+                        try:focused=server.infer(jpeg,'array_four',max_objects=1,max_tokens=64,frame_only=True)
+                        except Exception as error:
+                            if stop.is_set():break
+                            focused={'status':'invalid_response','input_sha256':r['input_sha256'],
+                                     'raw_reply':'','detections':[],'inference_s':time.monotonic()-started,'error':str(error)}
+                        if stop.is_set():break
+                        r=apply_frame_refinement(r,focused,frame['width'],frame['height'])
+                        if r['door_refinement']['status']=='applied':r['entry_box_ready_s']=time.monotonic()-frame_started
+                    if handle_enabled:r=finish_handle_future(r,handle_job)
                     update(r)
                     if r['status']=='ok':
                         if args.static_gate:gate.accepted(current)

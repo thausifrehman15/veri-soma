@@ -24,7 +24,7 @@ flowchart TB
         MON["3-Channel Uncertainty Monitors\nu_imu (slip/tilt/blur) · u_geo (AMCL/LiDAR) · u_sem (VLM)"]
         WM["Model 1A: CogFuseWorldModel (PyTorch)\n2s Risk Prediction · Modality Trust · Disagreement D_t"]
         VLM["Model 2: Onboard Qwen3-VL-2B\nCUDA llama.cpp (Q8_0 + FP16 mmproj, 48ac7369) · Ollama (qwen3-vl:2b) · OpenAI API · Mock"]
-        PURE["live_vlm/ Pure Qwen3-VL Grounding\nCompact 2D Boxes · Door Open/Closed · CPU GrabCut Floor Path · Streaming & Static Gate"]
+        PURE["live_vlm/ Pure Qwen3-VL Grounding\nCompact 2D Boxes · Glass/Standard Doors · Parallel CPU Handle Rule\nEntry-Frame Refinement · Furniture Dedup · GrabCut Floor Path"]
         RL["Model 1B: OversightPolicyNet (CQL-RL)\n+ Deterministic IMU/LiDAR SafetyShield"]
         MAP["Shared Metric-Semantic-Hazard Map\nmaps/semantic_map.yaml + /go2/vlm/markers"]
     end
@@ -65,15 +65,22 @@ flowchart TB
 3. **Hybrid 3-Stage Self-Localization & 3-Axis ArUco Docking** (`ros2_rviz/global_localizer.py`, `ros2_rviz/aruco_docking.py`):
    - Instant ArUco station lock (`DICT_6X6_250`, `60 mm`), ~200 ms passive 2D LiDAR likelihood-field scan matching with 180° symmetry rejection, 360° active spin fallback, and holonomic `(vx, vy, vyaw)` station centering.
 4. **Qwen3-VL-2B Pure 2D Grounding, Door Open/Closed & Irregular Floor Path (`live_vlm/`, `vlm/vlm_client.py`)**:
-   - **Upgraded Onboard Backbone (`Qwen3-VL-2B-Instruct`)**: Replaces `Qwen2.5-VL-3B` with **`Qwen3-VL-2B-Instruct`** (`Q8_0` language weights + `FP16` `mmproj` vision encoder on pinned CUDA `llama.cpp` `48ac7369` `SM 87`, or `qwen3-vl:2b` via Ollama). All 29/29 language layers and vision run on CUDA0 with Flash Attention, 512 image-token budget, and 160 output-token cap (~1.34 s first streamed box, ~1.4–2.8 s full frame on Orin NX).
-   - **Grounded 2D Boxes, Door State & Layout Prior**: Single-pass compact array grounding (`scene_path` / `door_label_four`) returns `0..1000` 2D bounding boxes for `door` (`open` green / `closed` red, suppressing touching/overlapping duplicate door boxes), `table`, `chair`, and `person`, fused directly with 2D LiDAR depth in `go2_vlm_node.py`.
+   - **Upgraded Onboard Backbone (`Qwen3-VL-2B-Instruct`)**: Replaces `Qwen2.5-VL-3B` with **`Qwen3-VL-2B-Instruct`** (`Q8_0` language weights + `FP16` `mmproj` vision encoder + `q8_0` KV-cache quantization on pinned CUDA `llama.cpp` `48ac7369` `SM 87`, or `qwen3-vl:2b` via Ollama). All 29/29 language layers and vision run on CUDA0 with Flash Attention, `VLM_IMAGE_MAX_TOKENS=384` (configurable), and 160 output-token cap (`VLM_QUANTIZATION=Q4_K_M` is also supported as an opt-in, though `Q8_0` remains default to preserve door/furniture grounding accuracy).
+   - **Grounded 2D Boxes, Glass-Door Material, Fragment Consolidation & Furniture Deduplication** (`live_vlm/qwen3_fourclass.py`, `live_vlm/qwen3_door_layout.py`, `live_vlm/qwen3_object_quality.py`): Single-pass compact array grounding (`scene_path` / `door_label_four`) returns `0..1000` 2D bounding boxes for `door` (`open door` / `closed door`) and **`glass_door`** (`open glass door` / `closed glass door`, `door_material='glass'`, explicitly rejecting transparent-glass-as-open hallucinations and fixed partitions), `table`, `chair`, and `person`. Before display and LiDAR fusion, `distinct_furniture` removes near-identical duplicate `chair`/`table` boxes (`IoU >= 0.90`) while preserving neighbors, `consolidate_door_fragments` unions tightly adjacent narrow vertical double-door strips, and `non_overlapping_doors` suppresses touching duplicate door boxes. In `vlm/vlm_client.py`, `door_material='glass'` maps directly to VERI-SOMA's `glass_door` class and emits a closed-glass hazard into `CrossModalDisagreementEngine` (`vision_vs_lidar_hazard`).
+   - **Parallel Non-Blocking CPU Joined Door-Handle Rule** (`live_vlm/qwen3_handle_rule.py`, `live_vlm/assets/joined_handles/`, `results/handle_rule/20261211/REPORT.txt`): Runs an OpenCV multi-scale normalized cross-correlation (`TM_CCOEFF_NORMED`) template check for calibrated joined round double-door handle pairs **in parallel on a background CPU thread during the seconds-long GPU VLM call** (`7–26 ms` CPU replay, `0.03–0.24 ms` apply, `added_vlm_requests=0`, `waited_for_cpu=false`, strictly bound by JPEG `SHA256`). Only a complete match of both left and right handle halves within plausible doorway proportions can flip a false `OPEN` prediction into `CLOSED` (`#ef4444`), rejecting background handle pairs inside larger openings and never fabricating doors or blocking VLM output (toggle via `VLM_HANDLE_RULE=1|0`).
+   - **Same-Image Foreground Entry-Frame Refinement** (`live_vlm/qwen3_entry_refinement.py`): Optional secondary single-door localization pass (`max_objects=1, max_tokens=64`, default ON in `run_qwen3_compact.sh` via `VLM_ENTRY_REFINEMENT=1`, opt-in in ROS 2 `LlamaCppQwen3VLMClient`) triggered when an open doorway or adjacent door fragments are detected, expanding clipped door leaves to the complete jamb-to-jamb foreground entrance while recording inner closed doors separately as `background_doors` (`inside_foreground_opening`). Also supports nearest-entry mode via `VLM_PRIMARY_ENTRY=1`.
    - **CPU GrabCut Main Irregular Floor Region**: Refines VLM's floor ROI at 320 px width via 2-iteration GrabCut + morphological opening + largest connected component (`>= 4%` image area), preserving interior obstacle holes and rendering translucent cyan contours in both the `:18765` Web UI and Foxglove HUD (`/go2/vlm/annotated_image/compressed`).
    - **Per-Box Streaming, Static-Scene Gating & Same-Frame Q&A**: Streams each completed box progressively, pauses redundant GPU inference when consecutive camera frames are unchanged (`StaticInferenceGate`), and supports zero-extra-GPU same-frame location chat in `live_vlm/go2_fast_preview.py`.
-5. **VERI-SOMA: Physically Verified Office Mapping, Straight Pathways & Calibrated Oversight** (`vlm/`, `ros2_rviz/go2_vlm_node.py`):
-   - **4-Stage Anti-Hallucination & Multi-Frame Confirmation**: Filters VLM detections via strict label whitelist + confidence floor (`>=0.80`), horizontal spatial NMS (`|dx_norm| < 0.13`), 2D LiDAR existence & doorway-flank verification (`verify_and_filter_vlm_objects`), and a 2-frame spatial confirmation buffer (`--min-confirm-obs 2`).
-   - **IMU Motion-Blur & Tilt Gating + Body-to-Mind Loop**: Blocks motion-blurred frames during rapid yaw turns (`|gyro_z| > 0.35 rad/s`), enforces hard `SAFE_HOLD` on unsafe tilt (`>= 22°`), stamps *felt* IMU floor slip (`slippery_floor`) and *LiDAR-invisible* VLM hazards (`glass_barrier`, `cable_clutter`) into `maps/semantic_map.yaml`, and emits **Modality Attribution Situation Cards** (`/go2/vlm/situation_card`).
-6. **Dataset Collection, Local Pre-Annotation & Dual-Model Training (`data_collection/`, `tools/dataset/`, `training/`)**:
-   - Standalone SDK raw JPEG/MJPEG capture (`data_collection/`), ROS 2 continuous bag + MP4 + timestamp index recorder (`tools/dataset/run_dataset.sh`), PC OpenVINO `Qwen3-VL-4B-Instruct-int4-ov` batch pre-annotation + web annotation editor (`tools/dataset/annotation_editor.py`, `:18767`), PyTorch `CogFuseWorldModel` + `OversightPolicyNet` (`CQL-DQN`), and 4-bit QLoRA fine-tuning of `Qwen/Qwen3-VL-2B-Instruct` (`training/train_vlm_qlora.py`).
+5. **VERI-SOMA: Physically Verified LiDAR + VLM Fused Mapping, Straight Pathways & Calibrated Oversight** (`vlm/`, `ros2_rviz/go2_vlm_node.py`):
+   - **Cooperative LiDAR + VLM Occupancy Map (`/go2/fused_map`)**: Subscribes to `slam_toolbox`'s `/map` and publishes a live latched `/go2/fused_map` (`OccupancyGrid`) that bakes VLM semantics directly into the occupancy grid — painting solid table/desk/sofa footprints (solving low-LiDAR under-table blind spots), sealing `closed` doors and LiDAR-invisible `glass_door` / `glass_barrier` / `wet_floor` hazards, carving navigable gaps through `open` doors, and clearing unknown floor speckles along confirmed pathways without erasing real walls.
+   - **Two-Tier Static vs. Temporary Boxes & Bold Open/Closed Doors**: Permanent **static** fixtures (`table`, `desk`, `cabinet`, `sofa`, bold green `DOOR: OPEN` / red `DOOR: CLOSED` eye-level panels) persist in `maps/semantic_map.yaml`, movable **temporary** items (`chair`, `stool`, `trash_bin`, `plant`) auto-expire after `--temp-ttl-sec 120`, and **dynamic** `person` detections render as non-box magenta pin markers (`25 s` TTL).
+   - **4-Stage Anti-Hallucination, Visual Loop Closure & Alignment**: Verifies VLM objects against 2D LiDAR rays (`verify_and_filter_vlm_objects`, up to `5.5 m` with `±24°` doorframe checks for grounded `Qwen3-VL-2B` doors), extracts 64-D visual descriptors for online revisit loop closure (`vlm/visual_align.py`), and straightens tilted corridors onto Manhattan axes (`scripts/align_slam_map.py`).
+   - **IMU Motion-Blur & Tilt Gating + Body-to-Mind Loop**: Blocks motion-blurred frames during rapid yaw turns (`|gyro_z| > 0.35 rad/s`), enforces hard `SAFE_HOLD` on unsafe tilt (`>= 22°`), stamps *felt* IMU floor slip (`slippery_floor`) and *LiDAR-invisible* VLM hazards into `maps/semantic_map.yaml`, and emits **Modality Attribution Situation Cards** (`/go2/vlm/situation_card`).
+   - **Automatic Dark-Hallway Headlight (`/go2/headlight_brightness`)**: Monitors front-camera center/lower ROI luminance in `go2_vlm_node.py` with hysteresis (ON `8/10` after 2 dark frames `< 65`, OFF `0/10` after 4 bright frames `> 105`) and controls Go2's onboard LED headlight via Unitree `VuiClient.SetBrightness` inside `go2_motion_worker.py` (auto-reset to `0` on shutdown).
+6. **VLM-Synchronized, Doorway-Squeezing Big-Office & Loop Mapper (`ros2_rviz/go2_vlm_explorer.py`, `scripts/launch_go2_auto_map.sh`)**:
+   - Uses a closed-loop **VLM-Plan-Then-Execute** cycle (`--vlm-sync`, ON by default) with **Pass-1 coverage-first visited regions (`T1, T2, ...`, `maps/explore_targets.yaml`)** and live Foxglove 3D guidance markers (published on `/go2/explore/markers` and mirrored onto `/go2/aruco_markers`: `2.4 m` cyan covered-region discs, gold/green active goal beacon + ray, and floating `[STATE]` badge): holds still only on startup, long `4.5 m / 9 s / 95°` strides, or dead-end U-turns, enforces a 3-scan median-filtered **Go2 physical chin bumper shield** + wide `>= 0.75 m` rear-wall reverse guard, dynamically completes **full straight corridors** whenever `Qwen3-VL` confirms an empty straight hallway ahead, uses **strict 3-tier uncovered-first frontier selection + wall-free 2D grid BFS routing** (pushing into uncovered corridors/rooms before ever returning to covered regions, and routing `LOOP_RETURN` home along actual open hallways/doorways instead of through walls), **acknowledges doors only when VLM and LiDAR both agree**, squeezes **only** through verified wide-enough open doors (`>= 0.52 m` chord, clear bumper, no furniture), supports **`--second-pass`** to revisit `T1..Tk` for higher-detail map refinement, and closes the global SLAM loop back to start.
+7. **Spatial Natural-Language Navigation & Dataset/Dual-Model Training (`scripts/go2_vlm_cli.py`, `data_collection/`, `tools/dataset/`, `training/`)**:
+   - Supports ordinal/side/state NL goals directly over the built semantic map (e.g., `"go to the third door on the right"`), standalone SDK JPEG/MJPEG capture (`data_collection/`), ROS 2 bag + MP4 recorder + PC OpenVINO `Qwen3-VL-4B` pre-annotation editor (`tools/dataset/`), PyTorch `CogFuseWorldModel` + `OversightPolicyNet`, and 4-bit QLoRA fine-tuning of `Qwen/Qwen3-VL-2B-Instruct`.
 
 ---
 
@@ -81,17 +88,22 @@ flowchart TB
 
 ```text
 veri-soma/
+├── AGENTS.md                        # Always-on workspace rules (changelog, README & safety tracking)
+├── CHANGELOG_AND_BUGS.md            # Running log of all project changes, bugs, root causes & fixes
 ├── backend/                         # Unitree SDK2 DDS, camera, L1 LiDAR, and ArUco adapters
 ├── camera_sdk/                      # Standalone headless Go2 SDK JPEG camera reader
-├── live_vlm/                        # Pure Qwen3-VL-2B CUDA llama.cpp grounding, streaming, GrabCut floor Path & Web UI (:18765)
+├── live_vlm/                        # Pure Qwen3-VL-2B grounding, glass doors, parallel CPU handle rule, entry refinement, furniture dedup, GrabCut floor Path & Web UI (:18765)
+│   └── assets/joined_handles/       # SHA256-verified joined double-door handle reference templates & profile.json
 ├── vlm/                             # VERI-SOMA core package (ROS-independent & unit-tested)
 │   ├── vlm_client.py                # Pluggable Qwen3-VL client (llama_cpp | ollama | openai | mock)
 │   ├── sensor_context.py            # IMU stability, AMCL/LiDAR uncertainty, disagreement & projection
-│   ├── semantic_map.py              # Shared Metric-Semantic-Hazard world model (maps/semantic_map.yaml)
+│   ├── semantic_map.py              # Metric-Semantic-Hazard world model, ordinal NL goals & /go2/fused_map builder
+│   ├── visual_align.py              # 64-D visual loop closure monitor & SE(2) / Manhattan map alignment
 │   └── cogfuse_model.py             # PyTorch CogFuseWorldModel + OversightPolicyNet + SafetyShield
 ├── ros2_rviz/
 │   ├── go2_rviz_bridge.py           # ROS 2 Humble bridge (LiDAR, camera, /go2/imu, /go2/odom, self-loc)
-│   ├── go2_vlm_node.py              # VERI-SOMA ROS 2 cognitive agent & Qwen3-VL 2D box/Path HUD node
+│   ├── go2_vlm_node.py              # VERI-SOMA ROS 2 cognitive agent, /go2/fused_map & Qwen3-VL HUD node
+│   ├── go2_vlm_explorer.py          # Brisk VLM-guided autonomous office & corridor-loop mapping controller
 │   ├── ekf_go2_params.yaml          # robot_localization 2D EKF config (--ekf)
 │   ├── slam_toolbox_params.yaml     # Online async 2D SLAM config
 │   ├── nav2_go2_params.yaml         # AMCL + Regulated Pure Pursuit + Back-up-first BT config
@@ -107,10 +119,13 @@ veri-soma/
 │   └── model_comparison/            # Qwen3-VL CUDA, quantization (Q8 vs Q4), compact-array & streaming benchmarks
 ├── scripts/
 │   ├── build_qwen3_runtime.sh       # Build pinned CUDA llama.cpp (`48ac7369`, SM 87) on Go2 Jetson Orin NX
-│   ├── launch_go2_slam_mapping.sh   # Stage 1: L1 LiDAR SLAM + ArUco capture [--ekf]
-│   ├── save_go2_map.sh              # Save SLAM map to maps/<name>.{pgm,yaml}
-│   ├── launch_go2_nav.sh            # Stage 2: Autonomous Nav2 + self-localization [--ekf]
-│   ├── launch_go2_vlm.sh            # Launch VERI-SOMA VLM node (llama_cpp | ollama | openai | mock)
+│   ├── launch_go2_slam_mapping.sh   # Stage 1: L1 LiDAR SLAM + ArUco capture [--foxglove --ekf]
+│   ├── launch_go2_vlm.sh            # Launch VERI-SOMA VLM node (auto-starts CUDA Qwen3-VL-2B on :18080; supports --auto-map)
+│   ├── launch_go2_auto_map.sh       # Brisk VLM-guided autonomous office & corridor-loop explorer
+│   ├── save_go2_map.sh              # Save raw + fused maps AND archive timestamped LiDAR/IMU/VLM/Explorer logs & metrics
+│   ├── finalize_run_logs.py         # Commit staged /tmp/go2_active_run_logs into logs/saved_runs/<timestamp>_<map>/ on map save
+│   ├── align_slam_map.py            # Post-map Manhattan + SE(2) visual loop closure map aligner
+│   ├── launch_go2_nav.sh            # Stage 2: Autonomous Nav2 + self-localization [--foxglove --ekf]
 │   ├── go2_vlm_cli.py               # Interactive HRI operator console (NL goals, Q&A, Situation Cards)
 │   ├── go2_soma_recorder.py         # Synchronized 20Hz IMU + slip + LiDAR + keyframe episode recorder
 │   ├── go2_goto_marker.py           # Deterministic Nav2 ArUco station dispatcher
@@ -124,8 +139,8 @@ veri-soma/
 │   ├── Modelfile.go2_vlm            # Ollama Modelfile for deploying Qwen3-VL-2B (`qwen3-vl:2b`) on Jetson Orin
 │   ├── requirements_gpu.txt         # Isolated venv dependencies for external GPU QLoRA training
 │   └── evaluate_ablation.py         # Generate conference Markdown/JSON ablation tables
-├── docs/ & results/                 # Qwen3-VL live runbook (`docs/qwen3_live.md`) and benchmark/validation reports
-└── tests/                           # ROS/SLAM, VERI-SOMA IMU/VLM, Qwen3 protocol/streaming/floor-path & editor unit tests
+├── docs/ & results/                 # Qwen3-VL live runbook (`docs/qwen3_live.md`), handle-rule report (`results/handle_rule/20261211/`) & paper verification JSONs
+└── tests/                           # ROS/SLAM, VERI-SOMA IMU/VLM (27), Qwen3 glass/handle/entry/quality/streaming (95) & editor unit tests
 ```
 
 ---
@@ -159,22 +174,26 @@ bash live_vlm/run_qwen3_compact.sh
 
 ---
 
-### 1. Stage 1 — SLAM Mapping + Optional EKF + Qwen3-VL Semantic/Hazard Tagging
+### 1. Stage 1 — LiDAR + VLM Fused Office Mapping (Manual or Autonomous Corridor Loop)
 
 ```bash
 # Terminal 1: Start L1 LiDAR SLAM + IMU/Odom EKF + Foxglove WebSocket (:8766)
 ./scripts/launch_go2_slam_mapping.sh --foxglove --ekf
 
-# Terminal 2A (CUDA llama.cpp Qwen3-VL-2B Q8_0 + 2D boxes + GrabCut floor Path):
-./scripts/launch_go2_vlm.sh --backend llama_cpp --url http://127.0.0.1:8080 --model qwen3vl-2b --mode map --reset-map
+# Terminal 2 (Recommended — auto-starts CUDA Qwen3-VL-2B on :18080, loads checkpoints, publishes /go2/fused_map):
+./scripts/launch_go2_vlm.sh --auto-map
 
-# OR Terminal 2B (Local Ollama Qwen3-VL-2B):
-OLLAMA_MAX_LOADED_MODELS=1 ./scripts/launch_go2_vlm.sh --mode map --model qwen3-vl:2b --reset-map
+# OR Terminal 2B (Local Ollama Qwen3-VL-2B fallback):
+OLLAMA_MAX_LOADED_MODELS=1 ./scripts/launch_go2_vlm.sh --backend ollama --url http://127.0.0.1:11434 --model qwen3-vl:2b --auto-map
 
-# Terminal 3: Save occupancy grid when finished walking the area
-./scripts/save_go2_map.sh room enP8p1s0
+# Terminal 3 (Optional — brisk autonomous office & corridor-loop mapping; use --dry-run first to verify):
+./scripts/launch_go2_auto_map.sh
+
+# Terminal 4: Save raw + LiDAR/VLM fused maps and snap tilted corridors to Manhattan axes
+./scripts/save_go2_map.sh office enP8p1s0
+python3 scripts/align_slam_map.py --map-yaml maps/office.yaml --semantic-yaml maps/semantic_map.yaml --in-place
 ```
-ArUco stations save automatically to `maps/stations.yaml`, while Qwen3-VL landmarks and felt IMU hazards save to `maps/semantic_map.yaml`.
+ArUco stations save to `maps/stations.yaml`, verified Qwen3-VL landmarks/doors/hazards save to `maps/semantic_map.yaml`, and `save_go2_map.sh` exports `maps/office.{pgm,yaml}`, `maps/office_fused.{pgm,yaml}`, and a timestamped run archive under `logs/saved_runs/<YYYYMMDD_HHMMSS>_office/` (`vlm_events.jsonl`, `lidar_imu_metrics.jsonl`, `explorer_events.jsonl`, `metrics_summary.{json,md}`). Unsaved/aborted runs stay ephemeral in `/tmp/go2_active_run_logs` and are discarded automatically on the next `--reset-map` / `--auto-map` run.
 
 ---
 
@@ -182,20 +201,16 @@ ArUco stations save automatically to `maps/stations.yaml`, while Qwen3-VL landma
 
 ```bash
 # Terminal 1: Launch Nav2 + Hybrid Self-Localization + EKF
-./scripts/launch_go2_nav.sh --foxglove --ekf room enP8p1s0
+./scripts/launch_go2_nav.sh --foxglove --ekf office enP8p1s0
 
-# Terminal 2: Launch VERI-SOMA Cognitive Agent (with Qwen3-VL via llama_cpp or ollama)
-./scripts/launch_go2_vlm.sh \
-    --mode navigate \
-    --model qwen3-vl:2b \
-    --map-yaml maps/room.yaml \
-    --cogfuse-ckpt checkpoints/cogfuse_world_model.pt \
-    --policy-ckpt checkpoints/oversight_policy.pt
+# Terminal 2: Launch VERI-SOMA Cognitive Agent (auto-starts CUDA Qwen3-VL-2B & auto-loads trained checkpoints)
+./scripts/launch_go2_vlm.sh --mode navigate --map-yaml maps/office.yaml
 
-# Terminal 3: Open Interactive Operator Console (NL goals, Q&A, and Situation Card responses)
-source /opt/ros/humble/setup.bash
-python3 scripts/go2_vlm_cli.py
+# Terminal 3: Open Interactive Operator Console (supports multi-step missions like "go to the home station and then find the nearest person and go near him", 'list', 'stop', Q&A, Situation Cards with 'a'/'o'/'h'/'hold')
+source /opt/ros/humble/setup.bash && python3 scripts/go2_vlm_cli.py
 ```
+- **Multi-Step Missions, Sequential Teleop Commands, 360° Visual Search & Lifelong Map Updates**: In `--mode navigate`, VERI-SOMA splits compound commands (e.g., `"turn left a little bit, take 2 steps, then proceed to home station and then find the nearest person and go near him"`), executes LiDAR+IMU-guarded relative teleop moves/rotations (`turn/rotate left/right`, `take N steps`, `back up`, `step left/right`) sequentially, navigates via Nav2 `NavigateToPose`, performs up to a 4-heading (`360°`) live Qwen3-VL visual search with polite standoff approach (`1.15 m` for people, `0.80 m` for objects), **persistently logs every mission/step/motion/HITL event to `logs/mission_log.jsonl`** (and staged `mission_events.jsonl`), and **continuously updates `maps/semantic_map.yaml`** on every navigation run.
+- **Human-in-the-Loop Safety**: When a planned path crosses a detected hazard (e.g., IMU-felt `slippery_floor`), VERI-SOMA pauses and emits an **Explainable Situation Card** asking the human operator to intervene: reply **`a`** / **`yes`** (approve & go via Nav2 `NavigateToPose`), **`o`** / **`safe`** (mark safe, clear hazard & go), **`h`** (confirm hazard & hold), or **`hold`**. Type **`list`** to inspect all mapped stations/landmarks or **`stop`** to cancel an active mission/Nav2 goal immediately.
 
 **Offloading Qwen3-VL to a Remote Laptop/Server GPU (Optional):**
 ```bash

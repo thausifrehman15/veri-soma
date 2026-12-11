@@ -1,0 +1,51 @@
+2026-12-11 — Joined door-handle rule, CPU only
+
+Implemented and deployed inside /home/unitree/VLM_Go2 only.
+Only a strong complete match to the calibrated joined round-handle pair can
+change a predicted OPEN door into CLOSED (red). Both handle halves must match.
+The pair must be inside the final VLM doorway and have plausible relative size
+and position. A small pair inside a much larger foreground opening is rejected.
+Missing, separated, occluded or differently shaped handles do not imply OPEN.
+The rule never creates a missing door and never changes box coordinates.
+People, tables, chairs and their original predictions remain unchanged.
+
+Runtime / latency design:
+- No additional VLM requests, tokens, model, input resolution or frame confirmation.
+- Original doorway-frame refinement is retained, preserving complete-entry boxes.
+- One CPU task runs alongside the existing VLM inference; no task queue builds up.
+- The final output never waits for a late CPU task. Late/failed work falls back
+  to the original VLM result. Evidence is bound to the exact JPEG SHA256.
+- CPU work is not free: robot replay measured roughly 7–26 ms in the final
+  parallel implementation. It runs during seconds-long VLM inference.
+- Applying already-ready evidence on the robot took median 0.03–0.24 ms.
+  This small application overhead remains; no literal zero-overhead claim is made.
+- Live metadata confirmed waited_for_cpu=false and added_vlm_requests=0.
+- After deployment the office preview was 5 FPS; recent normal VLM completions
+  were about 3.74–3.89 s. This is a live health check, not a controlled benchmark.
+
+Saved-image checks (no VLM endpoint contacted):
+- user_glass_closed: CLOSED; used to obtain the far handle reference.
+- user_glass_closed_close_1160: CLOSED; used to obtain the near handle reference.
+- user_glass_closed_close_903: CLOSED; held-out closed image.
+- user_glass_open_2251: existing OPEN prediction preserved; not forced CLOSED.
+For closed-image correction checks, a false-open input prediction was injected
+deliberately. These checks test the CPU correction, not new model inference.
+Two reference images plus one held-out closed and one held-out open image are
+a small replay set, not an independent overall accuracy estimate.
+- 12 non-target saved scenes, with three candidate door regions each: no rule activation.
+- 94 Qwen3 unit tests passed on PC and robot, including late-task non-blocking,
+  mismatched-image rejection, background-pair rejection and other-class preservation.
+
+Scope / remaining limits:
+This profile covers the observed rounded paired-handle design. Heavy oblique views,
+blur, occlusion, different handles or a missing VLM doorway may prevent correction.
+It does not fix a model's false-CLOSED prediction when the handles are separated.
+Transient phantom furniture predictions were recorded separately; this rule
+does not suppress them or impose a fixed chair count / multi-frame display delay.
+No robot motion or other Unitree/SLAM project code was changed.
+
+Files:
+live_vlm/qwen3_handle_rule.py and live_vlm/assets/joined_handles/profile.json
+robot/parallel_validation.json contains the robot replay and application timings.
+robot/live_status.json contains the post-deployment runtime check.
+VLM_HANDLE_RULE=0 disables this optional rule.

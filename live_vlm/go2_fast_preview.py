@@ -8,7 +8,7 @@ from go2_camera_reader import Go2CameraReader
 
 PAGE=r'''<!doctype html><html lang="en"><meta charset="utf-8"><title>Go2 VLM Scene View</title>
 <style>body{background:#101827;color:#e5e7eb;font:16px system-ui;margin:24px}h1{font-size:24px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}section{background:#1f2937;padding:16px;border-radius:10px}img,canvas{width:100%;height:auto}#info,#camera{color:#93c5fd;white-space:pre-wrap}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.note{color:#fbbf24}@media(max-width:900px){.grid{grid-template-columns:1fr}}</style>
-<h1>Go2 VLM Scene View</h1><p>Door · Table · Chair · Person · Visible path</p>
+<h1>Go2 VLM Scene View</h1><p>Door (including glass) · Table · Chair · Person · Visible path</p>
 <div class="grid"><section><h2>Live camera</h2><p id="camera">Connecting to camera...</p><img id="live" src="/stream/live.mjpg"></section>
 <section><h2 id="mode">Analysis — waiting for VLM</h2><p id="info">Optimization tests are preparing. Camera preview continues independently.</p><canvas id="analysis"></canvas><p id="objects"></p><pre id="raw"></pre></section></div>
 <section style="margin-top:18px"><h2>Ask about this analysis frame</h2>
@@ -17,7 +17,7 @@ PAGE=r'''<!doctype html><html lang="en"><meta charset="utf-8"><title>Go2 VLM Sce
 <pre id="chat-answer" role="status" aria-live="polite">Waiting for your question.</pre><img id="chat-image" alt="Frame used for the answer" style="display:none;max-width:640px"></section>
 <p class="note">Front-left / front / front-right assume a forward-facing camera. Upper / middle / lower are image regions, not distance or front/back depth. Rear is not visible. Path is an approximate image-refined floor region, not a safe route. No movement commands.</p>
 <script>let current=null,last=0,image=null,desired=null,loadedKey=null,loadingKey=null,loadVersion=0,receivedAt=0,wasExpired=false;const canvas=document.querySelector('#analysis'),ctx=canvas.getContext('2d');
-function displayLabel(d){return d.label==='door'&&['open','closed'].includes(d.door_state)?'Door '+(d.door_state==='open'?'Open':'Closed'):d.label;}
+function displayLabel(d){return d.label==='door'&&['open','closed'].includes(d.door_state)?(d.door_material==='glass'?'Glass Door ':'Door ')+(d.door_state==='open'?'Open':'Closed')+(d.door_role==='foreground_entry'?' (current entry)':''):d.label;}
 function imagePosition(d){let b=d.bbox_normalized;if(!Array.isArray(b)||b.length!==4||!b.every(Number.isFinite)||b[0]>=b[2]||b[1]>=b[3])return null;
 let center=d.polygon_normalized&&d.position?.center_uv,u=center?center[0]:(b[0]+b[2])/2,v=center?center[1]:(b[1]+b[3])/2;return {horizontal:u<1/3?'left':u>2/3?'right':'center',vertical:v<1/3?'upper':v>2/3?'lower':'middle',direction:u<1/3?'Front-left':u>2/3?'Front-right':'Front'};}
 function draw(expired=false){if(!image)return;canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;ctx.drawImage(image,0,0);if(expired)return;
@@ -39,7 +39,7 @@ let header='Frame '+(r.input_sequence??r.source_image??'saved')+' | Image SHA256
 let lines=[];
 if(rear)lines.push('Behind the robot cannot be observed from this front-camera frame.');
 if(!requested.length&&!rear)lines.push('Supported questions: Where is the door / table / chair / person / path?');
-for(const label of requested){let rows=(r.detections||[]).filter(d=>d.label===label),located=rows.filter(d=>imagePosition(d));
+for(const label of requested){let glassOnly=label==='door'&&(/\bglass\b|玻璃/i.test(q)),rows=(r.detections||[]).filter(d=>d.label===label&&(!glassOnly||d.door_material==='glass')),located=rows.filter(d=>imagePosition(d));
  if(!located.length){lines.push(label+': '+(rows.length?'Returned without a usable box.':'Not returned in this frame\'s VLM detections. This does not prove absence.'));continue;}
  located.forEach((d,i)=>{let p=imagePosition(d);lines.push(displayLabel(d)+' '+(i+1)+': '+p.direction+'; '+p.vertical+' image.');});
  if(label==='path')lines.push('Path is a visible floor candidate only; clearance and reachability are not verified.');}
@@ -54,12 +54,18 @@ let version=++loadVersion,next=new Image();next.onload=()=>{if(version!==loadVer
 next.onerror=()=>{if(version===loadVersion)loadingKey=null;};next.src='data:image/jpeg;base64,'+d.jpeg;}
 function info(){if(!desired)return;let r=desired.result,progress=r.is_final===false,count=(r.detections||[]).length,isExpired=expired(r),isHeld=held(r);
 document.querySelector('#mode').textContent=isHeld?'Analysis — paused (scene unchanged)':(r.awaiting_new_result?'Analysis — updating next frame':(progress?'Analysis — receiving boxes':(r.source_mode==='live_camera'?'Analysis — captured live frame':'Analysis — saved test frame')));
+if(r.door_refinement?.status==='pending')document.querySelector('#mode').textContent='Analysis — locating complete doorway';
 let ageText=r.source_mode==='live_camera'?' | Input age '+age(r).toFixed(1)+' s':' | Saved test input; capture time unknown';
-let first=r.first_box_s==null?'':' | First box '+r.first_box_s.toFixed(2)+' s',elapsed=r.inference_s+(progress?(performance.now()-receivedAt)/1000:0);
+let firstValue='first_visible_box_s' in r?r.first_visible_box_s:r.first_box_s,first=firstValue==null?'':' | First shown box '+firstValue.toFixed(2)+' s',elapsed=r.inference_s+(progress?(performance.now()-receivedAt)/1000:0);
 document.querySelector('#info').textContent=(r.phase||'Qwen3')+' | '+r.profile+' | Image budget '+r.image_max_tokens+' | '+(progress?'Elapsed ':'VLM ')+elapsed.toFixed(2)+' s'+first+ageText+(isHeld?' | Scene checked '+sceneAge(r).toFixed(1)+' s ago':'')+' | '+(isHeld?'Inference paused':r.status);
+if(r.entry_box_ready_s!=null)document.querySelector('#info').textContent+=' | Complete entry '+r.entry_box_ready_s.toFixed(2)+' s';
 document.querySelector('#objects').textContent=isExpired?'Expired analysis — waiting for fresh evidence':(count?(r.detections||[]).map(displayLabel).join(', ')+(isHeld?' | Held result; no new inference':(r.awaiting_new_result?' | Showing previous analyzed image':(progress?' | Receiving more boxes...':''))):(isHeld?'No requested objects returned | Inference paused':(progress?'Generating first box...':(r.status==='ok'?'No requested objects returned':'Invalid or interrupted response — boxes cleared'))));
 if(!isExpired&&r.door_layout?.suppressed_count)document.querySelector('#objects').textContent+=' | '+r.door_layout.suppressed_count+' touching/overlapping door prediction(s) hidden';
-document.querySelector('#raw').textContent=r.raw_reply||'';
+if(!isExpired&&r.object_quality?.suppressed_count)document.querySelector('#objects').textContent+=' | '+r.object_quality.suppressed_count+' near-identical furniture box(es) hidden';
+if(!isExpired&&r.door_assembly?.group_count)document.querySelector('#objects').textContent+=' | Door frame fragments grouped'+(r.door_assembly.groups.some(g=>g.state_conflict)?' (state conflict; first prediction shown)':'');
+if(!isExpired&&r.door_refinement?.status==='applied')document.querySelector('#objects').textContent+=' | Complete entry frame refined'+(r.door_refinement.background_doors?.length?' | Inner background door kept separate':'');
+if(!isExpired&&r.door_refinement?.status==='not_applied')document.querySelector('#objects').textContent+=' | Entry frame could not be confirmed';
+document.querySelector('#raw').textContent=r.door_refinement?.raw_reply?'General objects: '+(r.raw_reply||'')+'\nEntry frame: '+r.door_refinement.raw_reply:(r.raw_reply||'');
 if(current&&key(current)===key(r)&&isExpired!==wasExpired){wasExpired=isExpired;draw(wasExpired);}}
 async function poll(){try{let response=await fetch('/api/latest?after='+last,{cache:'no-store'});if(response.status===200){let d=await response.json();last=d.result.sequence;applySnapshot(d);}info();
 }catch(e){info();document.querySelector('#info').textContent='Analysis service disconnected';}setTimeout(poll,150)}poll();

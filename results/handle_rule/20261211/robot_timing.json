@@ -1,0 +1,34 @@
+[
+  {
+    "id": "user_glass_closed",
+    "cold_frame_median_ms": 4.064351999659266,
+    "cold_frame_p95_ms": 4.764576000525267,
+    "cached_frame_median_ms": 0.11364799956936622,
+    "state": "closed",
+    "vlm_requests_added": 0
+  },
+  {
+    "id": "user_glass_closed_close_903",
+    "cold_frame_median_ms": 4.021151999950234,
+    "cold_frame_p95_ms": 4.815808000785182,
+    "cached_frame_median_ms": 0.11294400064798538,
+    "state": "closed",
+    "vlm_requests_added": 0
+  },
+  {
+    "id": "user_glass_closed_close_1160",
+    "cold_frame_median_ms": 7.012607999968168,
+    "cold_frame_p95_ms": 7.889984000030381,
+    "cached_frame_median_ms": 0.11206399994989624,
+    "state": "closed",
+    "vlm_requests_added": 0
+  },
+  {
+    "id": "user_glass_open_2251",
+    "cold_frame_median_ms": 9.406464000676351,
+    "cold_frame_p95_ms": 10.054368000055547,
+    "cached_frame_median_ms": 0.022559999706572853,
+    "state": "open",
+    "vlm_requests_added": 0
+  }
+]

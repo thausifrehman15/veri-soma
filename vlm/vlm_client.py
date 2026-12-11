@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import base64
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -35,6 +38,8 @@ class VLMConfig:
     max_tokens: int = 160
     num_gpu: int = 99  # Force 100% GPU layer offload on Jetson Orin unified memory
     qwen3_profile: str = "scene_path"  # Compact Qwen3 grounding profile for llama_cpp backend
+    enable_handle_rule: bool = True  # Parallel non-blocking CPU joined-handle correction for false-open doors
+    enable_entry_refinement: bool = False  # Optional secondary same-image doorway-frame localization call
 
 
 @dataclass
@@ -99,9 +104,14 @@ def convert_qwen3_detections_to_soma(
     floor_meta: Optional[Dict[str, Any]] = None,
     door_layout: Optional[Dict[str, Any]] = None,
     user_prompt: str = "",
+    object_quality: Optional[Dict[str, Any]] = None,
+    door_assembly: Optional[Dict[str, Any]] = None,
+    handle_rule: Optional[Dict[str, Any]] = None,
+    door_refinement: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Bridge grounded Qwen3-VL 2D detections + CPU GrabCut floor region into VERI-SOMA's cognitive JSON schema."""
     soma_objs: List[Dict[str, Any]] = []
+    hazards: List[Dict[str, Any]] = []
     floor_path: Optional[Dict[str, Any]] = None
     summary_tags: List[str] = []
     counts: Counter[str] = Counter()
@@ -132,9 +142,24 @@ def convert_qwen3_detections_to_soma(
         # Visual monocular distance prior (refined by 2D LiDAR in project_vlm_object_to_map)
         approx_dist_m = round(max(0.45, min(3.6, 0.95 / box_h_frac)), 2)
 
+        door_material = str(det.get("door_material") or "").strip().lower()
+        soma_lbl = lbl
         if lbl == "door":
             state = str(det.get("door_state") or "closed").strip().lower()
-            counts[f"door({state})"] += 1
+            if door_material == "glass":
+                soma_lbl = "glass_door"
+                counts[f"glass_door({state})"] += 1
+                if state == "closed":
+                    hazards.append({
+                        "type": "glass_door",
+                        "severity": 0.90,
+                        "approx_dist_m": approx_dist_m,
+                        "x_norm": x_norm,
+                        "confidence": 0.88,
+                        "source": det.get("door_state_source") or "qwen3vl_grounding",
+                    })
+            else:
+                counts[f"door({state})"] += 1
         elif lbl == "person":
             state = "standing"
             counts["person"] += 1
@@ -147,8 +172,8 @@ def convert_qwen3_detections_to_soma(
         vert = str(pos.get("vertical") or "")
         dir_note = f"{horiz}, {vert}".strip(", ")
 
-        soma_objs.append({
-            "label": lbl,
+        obj_rec: Dict[str, Any] = {
+            "label": soma_lbl,
             "state": state,
             "x_norm": x_norm,
             "approx_dist_m": approx_dist_m,
@@ -158,7 +183,14 @@ def convert_qwen3_detections_to_soma(
             "color": det.get("color"),
             "direction": horiz,
             "notes": dir_note or "qwen3vl_grounding",
-        })
+        }
+        if door_material:
+            obj_rec["door_material"] = door_material
+        if det.get("door_role"):
+            obj_rec["door_role"] = det["door_role"]
+        if det.get("door_state_source"):
+            obj_rec["door_state_source"] = det["door_state_source"]
+        soma_objs.append(obj_rec)
 
     for k, n in counts.items():
         summary_tags.append(f"{n}x {k}" if n > 1 else k)
@@ -188,7 +220,7 @@ def convert_qwen3_detections_to_soma(
         "room_type": room_type,
         "confidence": 0.88 if (soma_objs or floor_path) else 0.84,
         "objects": soma_objs,
-        "hazards": [],
+        "hazards": hazards,
         "action": action,
         "target_label": target_label,
         "relative_goal_m": {"dx": 0.0, "dy": 0.0, "dyaw_deg": 0.0},
@@ -200,6 +232,14 @@ def convert_qwen3_detections_to_soma(
         result["floor_refinement"] = floor_meta
     if door_layout is not None:
         result["door_layout"] = door_layout
+    if object_quality is not None:
+        result["object_quality"] = object_quality
+    if door_assembly is not None:
+        result["door_assembly"] = door_assembly
+    if handle_rule is not None:
+        result["handle_rule"] = handle_rule
+    if door_refinement is not None:
+        result["door_refinement"] = door_refinement
     return result
 
 
@@ -223,12 +263,21 @@ def extract_json_object(raw_text: str, user_prompt: str = "") -> Dict[str, Any]:
             if isinstance(obj, dict):
                 return obj
             if isinstance(obj, list):
-                from live_vlm.qwen3_door_layout import non_overlapping_doors
+                from live_vlm.qwen3_door_layout import consolidate_door_fragments, non_overlapping_doors
                 from live_vlm.qwen3_fourclass import SCENE_LABELS, parse as parse_qwen3
+                from live_vlm.qwen3_object_quality import distinct_furniture
 
                 dets = parse_qwen3(json.dumps(obj), "scene_path", 1000, 1000, max_objects=max(5, len(obj) or 1))
-                shown, door_meta = non_overlapping_doors([d for d in dets if d["label"] in SCENE_LABELS])
-                return convert_qwen3_detections_to_soma(shown, door_layout=door_meta, user_prompt=user_prompt)
+                distinct, qual_meta = distinct_furniture([d for d in dets if d["label"] in SCENE_LABELS])
+                grouped, asm_meta = consolidate_door_fragments(distinct, 1000, 1000)
+                shown, door_meta = non_overlapping_doors(grouped)
+                return convert_qwen3_detections_to_soma(
+                    shown,
+                    door_layout=door_meta,
+                    user_prompt=user_prompt,
+                    object_quality=qual_meta,
+                    door_assembly=asm_meta,
+                )
         except Exception:
             pass
 
@@ -281,8 +330,20 @@ class BaseVLMClient:
 
 
 class LlamaCppQwen3VLMClient(BaseVLMClient):
-    """Calls onboard CUDA llama.cpp (`llama-server`, Qwen3-VL-2B Q8_0 + FP16 mmproj) with GBNF compact-array grounding
-    and CPU GrabCut irregular floor region refinement."""
+    """Calls onboard CUDA llama.cpp (`llama-server`, Qwen3-VL-2B Q8_0 + FP16 mmproj) with GBNF compact-array grounding,
+    glass-door distinction, furniture deduplication, door fragment consolidation, parallel non-blocking CPU joined-handle
+    correction, optional foreground entry-frame refinement, and CPU GrabCut irregular floor region refinement."""
+
+    def __init__(self, config: VLMConfig, post_fn: Optional[Callable[..., Any]] = None) -> None:
+        super().__init__(config, post_fn=post_fn)
+        self._handle_pool = ThreadPoolExecutor(max_workers=1)
+        self._last_handle_fut: Any = None
+        if self.config.enable_handle_rule and os.environ.get("VLM_HANDLE_RULE", "1") == "1":
+            try:
+                from live_vlm.qwen3_handle_rule import warm_handle_rule
+                warm_handle_rule()
+            except Exception:
+                pass
 
     def query(
         self,
@@ -292,9 +353,12 @@ class LlamaCppQwen3VLMClient(BaseVLMClient):
         expect_json: bool = True,
     ) -> VLMResponse:
         del system_prompt
-        from live_vlm.qwen3_door_layout import non_overlapping_doors
+        from live_vlm.qwen3_door_layout import consolidate_door_fragments, non_overlapping_doors
+        from live_vlm.qwen3_entry_refinement import apply_frame_refinement, frame_request, refinement_reason
         from live_vlm.qwen3_floor_region import refine_floor
         from live_vlm.qwen3_fourclass import PROFILES, SCENE_LABELS, parse as parse_qwen3, request as build_qwen3_req
+        from live_vlm.qwen3_handle_rule import finish_handle_future, scene_handle_evidence
+        from live_vlm.qwen3_object_quality import distinct_furniture
 
         t0 = time.perf_counter()
         base = self.config.base_url.rstrip("/")
@@ -321,6 +385,7 @@ class LlamaCppQwen3VLMClient(BaseVLMClient):
                 max_width=self.config.max_image_width,
                 jpeg_quality=self.config.jpeg_quality,
             )
+            img_sha = hashlib.sha256(jpeg_bytes).hexdigest()
             b64 = base64.b64encode(jpeg_bytes).decode("ascii")
             payload = build_qwen3_req(b64, profile, max_objects=max_objs, max_tokens=max_toks)
             payload["model"] = self.config.model or "qwen3vl-2b"
@@ -328,6 +393,12 @@ class LlamaCppQwen3VLMClient(BaseVLMClient):
             headers = {"Content-Type": "application/json"}
             if self.config.api_key:
                 headers["Authorization"] = f"Bearer {self.config.api_key}"
+
+            # Launch lightweight CPU joined-handle template check in parallel with GPU VLM inference (never blocks)
+            handle_enabled = self.config.enable_handle_rule and os.environ.get("VLM_HANDLE_RULE", "1") == "1"
+            handle_fut = None
+            if handle_enabled and (self._last_handle_fut is None or self._last_handle_fut.done()):
+                handle_fut = self._last_handle_fut = self._handle_pool.submit(scene_handle_evidence, jpeg_bytes)
 
             resp = self._post(url, json=payload, headers=headers, timeout=self.config.timeout_sec)
             resp.raise_for_status()
@@ -338,13 +409,63 @@ class LlamaCppQwen3VLMClient(BaseVLMClient):
             finish_reason = str(choice0.get("finish_reason") or "stop")
 
             dets = parse_qwen3(raw, profile, width, height, finish_reason=finish_reason, max_objects=max_objs)
-            shown, door_meta = non_overlapping_doors([d for d in dets if d["label"] in SCENE_LABELS])
+
+            # Optional same-image foreground doorway-frame refinement (opt-in via config or VLM_ENTRY_REFINEMENT=1)
+            entry_ref_meta = None
+            use_entry_ref = self.config.enable_entry_refinement or os.environ.get("VLM_ENTRY_REFINEMENT", "0") == "1"
+            if use_entry_ref and refinement_reason(dets, width, height):
+                try:
+                    ref_payload = frame_request(b64)
+                    ref_payload["model"] = self.config.model or "qwen3vl-2b"
+                    ref_resp = self._post(url, json=ref_payload, headers=headers, timeout=self.config.timeout_sec)
+                    ref_resp.raise_for_status()
+                    ref_body = ref_resp.json()
+                    ref_c0 = (ref_body.get("choices") or [{}])[0]
+                    ref_raw = str((ref_c0.get("message") or {}).get("content") or "")
+                    ref_dets = parse_qwen3(
+                        ref_raw, "array_four", width, height,
+                        finish_reason=str(ref_c0.get("finish_reason") or "stop"), max_objects=1,
+                    )
+                    refined_res = apply_frame_refinement(
+                        {"status": "ok", "input_sha256": img_sha, "detections": dets, "inference_s": 0.0},
+                        {"status": "ok", "input_sha256": img_sha, "raw_reply": ref_raw, "detections": ref_dets, "inference_s": 0.0},
+                        width, height,
+                    )
+                    dets = refined_res.get("detections", dets)
+                    entry_ref_meta = refined_res.get("door_refinement")
+                except Exception:
+                    pass
+
+            # Apply parallel CPU joined-handle correction if already ready (zero blocking wait)
+            handle_meta = None
+            if handle_enabled:
+                h_res = finish_handle_future(
+                    {"status": "ok", "is_final": True, "input_sha256": img_sha, "detections": dets},
+                    handle_fut,
+                )
+                dets = h_res.get("detections", dets)
+                handle_meta = h_res.get("handle_rule")
+
+            distinct, qual_meta = distinct_furniture([d for d in dets if d["label"] in SCENE_LABELS])
+            grouped, asm_meta = consolidate_door_fragments(distinct, width, height)
+            shown, door_meta = non_overlapping_doors(grouped)
+            door_meta["input_space"] = "after_fragment_grouping"
+
             floor_meta = None
             if profile == "scene_path":
                 shown, floor_meta = refine_floor(jpeg_bytes, shown)
 
             parsed = (
-                convert_qwen3_detections_to_soma(shown, floor_meta=floor_meta, door_layout=door_meta, user_prompt=user_prompt)
+                convert_qwen3_detections_to_soma(
+                    shown,
+                    floor_meta=floor_meta,
+                    door_layout=door_meta,
+                    user_prompt=user_prompt,
+                    object_quality=qual_meta,
+                    door_assembly=asm_meta,
+                    handle_rule=handle_meta,
+                    door_refinement=entry_ref_meta,
+                )
                 if expect_json
                 else {"answer": raw}
             )

@@ -1,0 +1,46 @@
+[
+  {
+    "id": "reported_closed_screenshot",
+    "sha256": "d9c9d7bccf5cde37666c37323390a2734717961660e2e008a66e9563bf10a4d8",
+    "state": "closed",
+    "metadata": {
+      "method": "cpu_joined_handle_pair_reference_match",
+      "scope": "calibrated_round_double_door_handles",
+      "added_vlm_requests": 0,
+      "changed_count": 1,
+      "navigation_valid": false,
+      "records": [
+        {
+          "index": 0,
+          "pair_similarity": 0.8721397519111633,
+          "half_similarities": [
+            0.8620187044143677,
+            0.8821868300437927
+          ],
+          "profile": "round_pair_far",
+          "reference_image_sha256": "b80c0a72412fb9351c2b22906b2c508e65f5246f4d756f7ffc4a1e3901e6b556",
+          "matched_region_normalized": [
+            0.3875,
+            0.08888888888888889,
+            0.5166666666666667,
+            0.2814814814814815
+          ],
+          "matched": true,
+          "reason": "joined_handle_pair"
+        }
+      ],
+      "input_sha256": "d9c9d7bccf5cde37666c37323390a2734717961660e2e008a66e9563bf10a4d8",
+      "waited_for_cpu": false,
+      "status": "checked",
+      "cache_hit": false,
+      "processing_ms": 7.291,
+      "door_checks": [
+        {
+          "index": 0,
+          "joined_pair_in_this_entry": true
+        }
+      ]
+    },
+    "note": "Screenshot-derived case or saved SDK frame; false-open input injected; no VLM request."
+  }
+]

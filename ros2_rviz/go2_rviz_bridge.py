@@ -43,7 +43,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time as RclTime
 from sensor_msgs.msg import CompressedImage, Image, Imu, JointState, LaserScan, PointCloud2, PointField
-from std_msgs.msg import String
+from std_msgs.msg import Int32, String
 from std_srvs.srv import Empty as EmptySrv, Trigger
 from tf2_ros import Buffer, TransformBroadcaster, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
@@ -83,7 +83,7 @@ CAM_OFFSET_IN_BASE = np.array([0.300, 0.0, 0.030], dtype=np.float32)
 # Points inside this box are stripped from both /scan and /go2/lidar/points so the robot does
 # not see its own body/legs in the LiDAR view or SLAM map.
 GO2_SELF_FILTER_BOUNDS = (
-    (-0.48, 0.45),  # x_min, x_max (rear legs to front head/feet)
+    (-0.48, 0.48),  # x_min, x_max (rear legs to front head/swinging front paws during trotting)
     (-0.32, 0.32),  # y_min, y_max (right leg to left leg)
     (-0.50, 0.40),  # z_min, z_max (feet/ground under belly to top payload)
 )
@@ -109,7 +109,7 @@ def filter_robot_self_points(
 def extract_wall_points_odom(
     pts_odom: np.ndarray,
     robot_z: float,
-    rel_z_min: float = -0.23,
+    rel_z_min: float = -0.16,
     rel_z_max: float = 1.50,
 ) -> np.ndarray:
     """Strip (0,0,0) padding from /utlidar/cloud_deskewed and keep wall hits relative to robot_z.
@@ -663,6 +663,7 @@ class Go2RVizBridgeNode(Node):
 
         if self.enable_cmd_vel:
             self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, 10, callback_group=self._cmd_cb_group)
+            self.create_subscription(Int32, "/go2/headlight_brightness", self._on_headlight_brightness, 10, callback_group=self._cmd_cb_group)
         self.create_subscription(
             PoseWithCovarianceStamped,
             "/initialpose",
@@ -1059,6 +1060,18 @@ class Go2RVizBridgeNode(Node):
             return True
         except Exception:
             return False
+
+    def _on_headlight_brightness(self, msg: Int32) -> None:
+        proc = self._motion_proc
+        if proc is None or proc.stdin is None or proc.poll() is not None:
+            return
+        lvl = max(0, min(10, int(msg.data)))
+        try:
+            proc.stdin.write(json.dumps({"led": lvl}) + "\n")
+            proc.stdin.flush()
+            self.get_logger().info(f"[headlight] Set Go2 front LED brightness -> {lvl}/10")
+        except Exception:
+            pass
 
     def _on_cmd_vel(self, msg: Twist) -> None:
         if self._motion_proc is None or self._motion_proc.stdin is None or self._motion_proc.poll() is not None:

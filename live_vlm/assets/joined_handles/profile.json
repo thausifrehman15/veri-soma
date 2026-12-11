@@ -1,0 +1,48 @@
+{
+  "schema": "joined_handle_pair/v1",
+  "scope": "calibrated_round_double_door_handles",
+  "min_pair_score": 0.86,
+  "min_half_score": 0.78,
+  "reduced_decode": 8,
+  "scales": [
+    1.0,
+    1.1,
+    0.9,
+    0.8,
+    1.25,
+    1.4,
+    1.55,
+    1.7,
+    1.9
+  ],
+  "profiles": [
+    {
+      "name": "round_pair_far",
+      "template": "round_pair_far.png",
+      "template_sha256": "e29b21c8e7f5b42e7e96f3bd726babfa7df3009820b785fefb1ff114d7e9ddd1",
+      "reference_image": "user_glass_closed.jpg",
+      "reference_image_sha256": "b80c0a72412fb9351c2b22906b2c508e65f5246f4d756f7ffc4a1e3901e6b556",
+      "reference_crop_xyxy": [
+        805,
+        155,
+        1030,
+        345
+      ],
+      "reference_width": 1920
+    },
+    {
+      "name": "round_pair_near",
+      "template": "round_pair_near.png",
+      "template_sha256": "72d8df23caadf62f3f5477c84673d750ae3ba614a541ad99cfa4c5170b9d7e94",
+      "reference_image": "user_glass_closed_close_1160.jpg",
+      "reference_image_sha256": "7e5bbcfc4dedc805a8cf75663f2f7376fe834da35b615a845dc6929a3739cc9f",
+      "reference_crop_xyxy": [
+        650,
+        45,
+        970,
+        310
+      ],
+      "reference_width": 1920
+    }
+  ]
+}

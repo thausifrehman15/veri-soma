@@ -1632,5 +1632,153 @@ class DoorReclassificationTests(unittest.TestCase):
             self.assertEqual(g_closed["state"], "closed")
 
 
+class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
+    def test_wall_normal_estimation_and_mirrored_approach_sign(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import estimate_door_normal_yaw
+
+        # Horizontal wall along y=0 (x in [-1.5, +1.5]), door opening at (0.0, 0.0)
+        w, h, res = 80, 80, 0.05
+        ox, oy = -2.0, -2.0
+        grid = np.zeros((h, w), dtype=np.int16)
+        r_wall = int(round((0.0 - oy) / res))
+        for c in range(w):
+            wx = ox + (c + 0.5) * res
+            if abs(wx) >= 0.45 and abs(wx) <= 1.2:
+                grid[r_wall, c] = 100
+        # Oblique corridor approach from (-0.8, -0.8) -> wall normal MUST point +Y (+pi/2), not 45 deg!
+        yaw_corridor = estimate_door_normal_yaw((0.0, 0.0), (-0.8, -0.8), grid.ravel(), w, h, res, (ox, oy))
+        self.assertAlmostEqual(yaw_corridor, math.pi / 2.0, delta=0.12)
+        # Mirrored approach from inside room (0.8, +0.8) -> wall normal flips to -Y (-pi/2)
+        yaw_room = estimate_door_normal_yaw((0.0, 0.0), (0.8, 0.8), grid.ravel(), w, h, res, (ox, oy))
+        self.assertAlmostEqual(yaw_room, -math.pi / 2.0, delta=0.12)
+
+    def test_commit_box_corridor_lateral_exclusion_and_double_door_scaling(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import is_in_door_commit_zone
+
+        # Door at (0, 0) with normal pointing +X (0 rad)
+        # Robot beside door in corridor (s_along=-0.4, s_lat=0.90) MUST NOT enter standard 0.9m door commit box!
+        inside_side, s_a, s_l = is_in_door_commit_zone((-0.4, 0.90), (0.0, 0.0), 0.0, door_width_m=0.90)
+        self.assertFalse(inside_side)
+        self.assertAlmostEqual(s_a, -0.4, places=2)
+        self.assertAlmostEqual(s_l, 0.90, places=2)
+        # Robot centered on approach (-0.6, 0.1) IS inside commit box
+        inside_ok, _, _ = is_in_door_commit_zone((-0.6, 0.1), (0.0, 0.0), 0.0, door_width_m=0.90)
+        self.assertTrue(inside_ok)
+        # Wide double door (1.6 m -> half_w = 0.95 m) accepts s_lat = 0.85 m while narrow door rejected it
+        inside_wide, _, _ = is_in_door_commit_zone((-0.4, 0.85), (0.0, 0.0), 0.0, door_width_m=1.60)
+        self.assertTrue(inside_wide)
+
+    def test_commit_box_high_water_mark_progress_and_absolute_cap(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            DOOR_COMMIT_MAX_SEC,
+            DOOR_COMMIT_STALL_TIMEOUT_SEC,
+            DoorCommitTracker,
+        )
+
+        tr = DoorCommitTracker()
+        tr.start((0.0, 0.0), 0.0, (-0.80, 0.0), now_mono=100.0)
+        # Back-and-forth jitter (-0.80 -> -0.70 -> -0.78 -> -0.65) MUST NOT reset stall timer!
+        c1, o1, _ = tr.update((-0.70, 0.0), now_mono=103.0)
+        self.assertTrue(c1)
+        self.assertEqual(o1, "committed")
+        c2, o2, _ = tr.update((-0.78, 0.0), now_mono=106.0)
+        self.assertTrue(c2)
+        c3, o3, _ = tr.update((-0.65, 0.0), now_mono=100.0 + DOOR_COMMIT_STALL_TIMEOUT_SEC + 0.5)
+        self.assertFalse(c3)
+        self.assertEqual(o3, "timeout_stall")
+
+        # True high-water-mark progress (+0.25 m steps) resets stall timer until crossing or hitting 20s absolute cap
+        tr2 = DoorCommitTracker()
+        tr2.start((0.0, 0.0), 0.0, (-0.80, 0.0), now_mono=200.0)
+        c_ok, _, _ = tr2.update((-0.55, 0.0), now_mono=206.0)
+        self.assertTrue(c_ok)
+        c_ok2, _, _ = tr2.update((-0.30, 0.0), now_mono=212.0)
+        self.assertTrue(c_ok2)
+        c_cap, o_cap, _ = tr2.update((-0.05, 0.0), now_mono=200.0 + DOOR_COMMIT_MAX_SEC + 0.5)
+        self.assertFalse(c_cap)
+        self.assertEqual(o_cap, "timeout_max")
+
+    def test_commit_box_s_along_positive_ignores_closed_flip_but_honors_bumper(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorCommitTracker, compute_slow_vlm_explore_cmd
+
+        tr = DoorCommitTracker()
+        tr.start((0.0, 0.0), 0.0, (-0.50, 0.0), now_mono=10.0)
+        # Before crossing (s_along <= 0): closed_flip aborts immediately
+        c_pre, o_pre, _ = tr.update((-0.20, 0.0), now_mono=11.0, closed_flip=True, front_m=1.5)
+        self.assertFalse(c_pre)
+        self.assertEqual(o_pre, "reclassified_closed")
+
+        # Past threshold (s_along > 0, front >= 0.45 m): closed_flip does NOT abort mid-threshold
+        tr.start((0.0, 0.0), 0.0, (0.20, 0.0), now_mono=20.0)
+        c_post, o_post, _ = tr.update((0.25, 0.0), now_mono=21.0, closed_flip=True, front_m=1.2)
+        self.assertTrue(c_post)
+        self.assertEqual(o_post, "committed")
+
+        # Hard chin_bumper ALWAYS preempts even when s_along > 0!
+        c_bmp, o_bmp, _ = tr.update((0.30, 0.0), now_mono=22.0, safety_trigger="chin_bumper", closed_flip=True, front_m=0.35)
+        self.assertFalse(c_bmp)
+        self.assertEqual(o_bmp, "safety_abort:chin_bumper")
+
+        # Also verify compute_slow_vlm_explore_cmd with commit_past_threshold=True ignores VLM_CLOSED_DOOR_TURN
+        now_u = 1700000000.0
+        closed_scene = {
+            "timestamp": now_u, "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "floor_path": {"polygon_area_fraction": 0.25, "polygon_center_uv": [0.50, 0.72]},
+            "projected_objects": [{"label": "door", "state": "closed", "x_norm": 0.50, "dist_m": 1.2}],
+            "hazards": [],
+        }
+        clear_gap = {"valid_scan": True, "narrow_front_m": 1.4, "front_bumper_blocked": False, "rear_clear": True, "gap_found": False, "gap_width_m": 0.0}
+        vx_p, _, why_p = compute_slow_vlm_explore_cmd(
+            {"front": 1.4, "front_left": 1.2, "front_right": 1.2, "left": 1.2, "right": 1.2, "rear": 2.0},
+            1.0, closed_scene, 0.0, now_unix=now_u, doorway_gap=clear_gap, commit_past_threshold=True,
+        )
+        self.assertNotEqual(why_p, "VLM_CLOSED_DOOR_TURN")
+        self.assertGreater(vx_p, 0.0)
+
+    def test_commit_box_safety_cooldown_cap_and_abort_cleanup(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorCommitTracker, MAX_SAFETY_ABORTS_PER_DOOR_COUNT
+
+        tr = DoorCommitTracker()
+        aborts = 0
+        for i in range(MAX_SAFETY_ABORTS_PER_DOOR_COUNT):
+            tr.start((0.0, 0.0), 0.0, (-0.5, 0.0), now_mono=10.0 + i * 20.0, prior_safety_aborts=aborts)
+            c, out, _ = tr.update((-0.4, 0.0), now_mono=11.0 + i * 20.0, safety_trigger="tilt")
+            self.assertFalse(c)
+            self.assertEqual(out, "safety_abort:tilt")
+            self.assertFalse(tr.active)
+            aborts = tr.safety_aborts
+        self.assertEqual(aborts, MAX_SAFETY_ABORTS_PER_DOOR_COUNT)
+
+    def test_furniture_guard_boundaries_narrow_front_floor(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            FURN_BLOCK_FLOOR_FRAC,
+            FURN_BLOCK_FRONT_M,
+            FURN_BLOCK_NARROW_M,
+            FurnitureGuardState,
+        )
+
+        g = FurnitureGuardState(persist_frames=1)
+        # All three at/above threshold -> NOT blocked
+        self.assertFalse(g.evaluate_path_blocked(FURN_BLOCK_NARROW_M, FURN_BLOCK_FRONT_M, FURN_BLOCK_FLOOR_FRAC))
+        self.assertFalse(g.evaluate_path_blocked(FURN_BLOCK_NARROW_M + 0.05, FURN_BLOCK_FRONT_M + 0.05, FURN_BLOCK_FLOOR_FRAC + 0.02))
+        # Each variable just below threshold triggers path_blocked
+        self.assertTrue(g.evaluate_path_blocked(FURN_BLOCK_NARROW_M - 0.01, FURN_BLOCK_FRONT_M + 0.5, FURN_BLOCK_FLOOR_FRAC + 0.1))
+        self.assertTrue(g.evaluate_path_blocked(FURN_BLOCK_NARROW_M + 0.5, FURN_BLOCK_FRONT_M - 0.01, FURN_BLOCK_FLOOR_FRAC + 0.1))
+        self.assertTrue(g.evaluate_path_blocked(FURN_BLOCK_NARROW_M + 0.5, FURN_BLOCK_FRONT_M + 0.5, FURN_BLOCK_FLOOR_FRAC - 0.01))
+
+    def test_furniture_guard_hysteresis_and_asymmetric_persistence(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import FurnitureGuardState
+
+        g = FurnitureGuardState()
+        # 1st noisy blocked frame MUST NOT trigger (persist_frames=2)
+        self.assertFalse(g.update(True, narrow_front_m=1.20, front_m=1.00, floor_area_frac=0.10))
+        # 2nd consecutive blocked frame triggers!
+        self.assertTrue(g.update(True, narrow_front_m=1.20, front_m=1.00, floor_area_frac=0.10))
+        # Inside hysteresis band (1.10 <= front=1.20 < 1.30, 1.50 <= narrow=1.60 < 1.70, 0.20 <= floor=0.22 < 0.25): stays active!
+        self.assertTrue(g.update(True, narrow_front_m=1.60, front_m=1.20, floor_area_frac=0.22))
+        # Above ALL release thresholds -> instant 1-frame release (intentional asymmetry)!
+        self.assertFalse(g.update(True, narrow_front_m=1.75, front_m=1.35, floor_area_frac=0.28))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,241 @@ GO2_FRONT_BUFFER_M = 0.14      # hard emergency backup at x < 0.50m (14cm ahead 
 GO2_REAR_BUFFER_M = 0.40       # wide safety buffer behind tail (rear >= 0.75m) so Go2 NEVER backs blindly into a wall!
 GO2_MIN_DOOR_WIDTH_M = 0.52    # min doorway chord width (0.34m body + 0.09m margin each side)
 
+# Furniture guard thresholds with hysteresis & intentional asymmetric persistence
+# (2-frame slow trigger to reject single-scan noise, 1-frame fast release when clear).
+# Note: floor_area_frac is a normalized image-area fraction in [0.0, 1.0] (polygon_area_fraction from extract_vlm_guidance).
+FURN_BLOCK_NARROW_M = 1.50
+FURN_RELEASE_NARROW_M = 1.70
+FURN_BLOCK_FRONT_M = 1.10
+FURN_RELEASE_FRONT_M = 1.30
+FURN_BLOCK_FLOOR_FRAC = 0.20
+FURN_RELEASE_FLOOR_FRAC = 0.25
+FURN_BLOCK_PERSIST_FRAMES = 2
+
+# Geometric doorway commit box (door local frame: +s_along = corridor -> room along wall normal)
+DOOR_COMMIT_BACK_M = -1.00
+DOOR_COMMIT_PAST_M = 0.80
+DOOR_COMMIT_HALF_WIDTH_MIN_M = 0.55
+DOOR_COMMIT_HALF_WIDTH_MAX_M = 1.10
+DOOR_COMMIT_STALL_TIMEOUT_SEC = 8.0
+DOOR_COMMIT_PROGRESS_M = 0.20
+DOOR_COMMIT_MAX_SEC = 20.0
+DOOR_SAFETY_COOLDOWN_SEC = 12.0
+MAX_SAFETY_ABORTS_PER_DOOR_COUNT = 3
+
+
+def estimate_door_normal_yaw(
+    door_xy: Tuple[float, float],
+    ref_approach_xy: Tuple[float, float],
+    map_data: Optional[Sequence[int]] = None,
+    width: int = 0,
+    height: int = 0,
+    res: float = 0.05,
+    origin_xy: Tuple[float, float] = (0.0, 0.0),
+) -> float:
+    """Estimate doorway normal pointing corridor -> room (+s_along).
+
+    Fits the local wall tangent from occupied map cells within 1.2 m of door_xy, takes its
+    perpendicular normal, and uses ref_approach_xy -> door_xy ONLY to choose the +s_along sign.
+    Falls back to atan2(door_y - ref_y, door_x - ref_x) when fewer than 3 wall cells exist.
+    """
+    dx, dy = float(door_xy[0]), float(door_xy[1])
+    ax, ay = float(ref_approach_xy[0]), float(ref_approach_xy[1])
+    vx, vy = dx - ax, dy - ay
+    v_norm = math.hypot(vx, vy)
+    fallback_yaw = math.atan2(vy, vx) if v_norm > 1e-4 else 0.0
+
+    if map_data is not None and width > 0 and height > 0 and res > 0.0:
+        grid = np.asarray(map_data, dtype=np.int16).reshape((height, width))
+        ox, oy = float(origin_xy[0]), float(origin_xy[1])
+        r_cells = max(2, int(round(1.2 / res)))
+        dc = int(round((dx - ox) / res))
+        dr = int(round((dy - oy) / res))
+        r0, r1 = max(0, dr - r_cells), min(height, dr + r_cells + 1)
+        c0, c1 = max(0, dc - r_cells), min(width, dc + r_cells + 1)
+        patch = grid[r0:r1, c0:c1]
+        occ_r, occ_c = np.nonzero(patch >= 65)
+        if occ_r.size >= 3:
+            pts_x = ox + (c0 + occ_c + 0.5) * res
+            pts_y = oy + (r0 + occ_r + 0.5) * res
+            pts = np.column_stack((pts_x - np.mean(pts_x), pts_y - np.mean(pts_y)))
+            cov = pts.T @ pts
+            eigvals, eigvecs = np.linalg.eigh(cov)
+            # Principal axis (largest eigenvalue) is wall tangent; smallest eigenvalue axis is wall normal!
+            if float(eigvals[1]) > 1e-4 and float(eigvals[1]) >= 1.5 * float(eigvals[0]):
+                nx, ny = float(eigvecs[0, 0]), float(eigvecs[1, 0])
+                if v_norm > 1e-4 and (nx * vx + ny * vy) < 0.0:
+                    nx, ny = -nx, -ny
+                return math.atan2(ny, nx)
+    return fallback_yaw
+
+
+def door_commit_local_coords(
+    robot_xy: Tuple[float, float],
+    door_xy: Tuple[float, float],
+    door_normal_yaw: float,
+) -> Tuple[float, float]:
+    """Project robot_xy into door local frame: (s_along, s_lat) in meters."""
+    rx, ry = float(robot_xy[0]) - float(door_xy[0]), float(robot_xy[1]) - float(door_xy[1])
+    c = math.cos(float(door_normal_yaw))
+    s = math.sin(float(door_normal_yaw))
+    s_along = rx * c + ry * s
+    s_lat = -rx * s + ry * c
+    return round(s_along, 4), round(s_lat, 4)
+
+
+def is_in_door_commit_zone(
+    robot_xy: Tuple[float, float],
+    door_xy: Tuple[float, float],
+    door_normal_yaw: float,
+    door_width_m: float = 0.90,
+) -> Tuple[bool, float, float]:
+    """Check if robot_xy lies inside the door-local-frame geometric commit box."""
+    s_along, s_lat = door_commit_local_coords(robot_xy, door_xy, door_normal_yaw)
+    half_w = min(
+        DOOR_COMMIT_HALF_WIDTH_MAX_M,
+        max(DOOR_COMMIT_HALF_WIDTH_MIN_M, 0.5 * float(door_width_m) + 0.15),
+    )
+    inside = (DOOR_COMMIT_BACK_M <= s_along <= DOOR_COMMIT_PAST_M) and (abs(s_lat) <= half_w)
+    return inside, s_along, s_lat
+
+
+class DoorCommitTracker:
+    """Pure, deterministic doorway-entry commit-box tracker with high-water-mark progress & safety preemption."""
+
+    def __init__(self) -> None:
+        self.active: bool = False
+        self.door_xy: Optional[Tuple[float, float]] = None
+        self.door_normal_yaw: float = 0.0
+        self.door_width_m: float = 0.90
+        self.started_mono: float = 0.0
+        self.last_progress_mono: float = 0.0
+        self.max_s_along: float = DOOR_COMMIT_BACK_M
+        self.safety_aborts: int = 0
+
+    def start(
+        self,
+        door_xy: Tuple[float, float],
+        door_normal_yaw: float,
+        robot_xy: Tuple[float, float],
+        now_mono: float,
+        door_width_m: float = 0.90,
+        prior_safety_aborts: int = 0,
+    ) -> None:
+        s_along, _ = door_commit_local_coords(robot_xy, door_xy, door_normal_yaw)
+        self.active = True
+        self.door_xy = (float(door_xy[0]), float(door_xy[1]))
+        self.door_normal_yaw = float(door_normal_yaw)
+        self.door_width_m = float(door_width_m)
+        self.started_mono = float(now_mono)
+        self.last_progress_mono = float(now_mono)
+        self.max_s_along = float(s_along)
+        self.safety_aborts = int(prior_safety_aborts)
+
+    def reset(self) -> None:
+        self.active = False
+        self.door_xy = None
+
+    def update(
+        self,
+        robot_xy: Tuple[float, float],
+        now_mono: float,
+        *,
+        safety_trigger: str = "",
+        closed_flip: bool = False,
+        front_m: float = 2.0,
+    ) -> Tuple[bool, str, float]:
+        """Step commit box. Returns (is_committed, outcome, s_along)."""
+        if not self.active or self.door_xy is None:
+            return False, "inactive", 0.0
+
+        inside, s_along, _ = is_in_door_commit_zone(robot_xy, self.door_xy, self.door_normal_yaw, self.door_width_m)
+
+        # Precedence 1: Hard safety shields ALWAYS preempt doorway commitment immediately
+        if safety_trigger:
+            self.safety_aborts += 1
+            self.reset()
+            return False, f"safety_abort:{safety_trigger}", s_along
+
+        # Closed-door reclassification: abort before threshold (s_along <= 0) or if physically blocked;
+        # once crossed (s_along > 0) with clear front >= 0.45 m, finish exiting instead of spinning mid-threshold.
+        if closed_flip and (s_along <= 0.0 or float(front_m) < 0.45):
+            self.reset()
+            return False, "reclassified_closed", s_along
+
+        if s_along > DOOR_COMMIT_PAST_M:
+            self.reset()
+            return False, "crossed", s_along
+
+        if not inside:
+            return False, "outside_zone", s_along
+
+        # Jitter-proof high-water-mark progress reset
+        if s_along >= self.max_s_along + DOOR_COMMIT_PROGRESS_M:
+            self.max_s_along = s_along
+            self.last_progress_mono = float(now_mono)
+
+        if (float(now_mono) - self.started_mono) > DOOR_COMMIT_MAX_SEC:
+            self.reset()
+            return False, "timeout_max", s_along
+
+        if (float(now_mono) - self.last_progress_mono) > DOOR_COMMIT_STALL_TIMEOUT_SEC:
+            self.reset()
+            return False, "timeout_stall", s_along
+
+        return True, "committed", s_along
+
+
+class FurnitureGuardState:
+    """Single-boolean furniture obstruction guard with hysteresis and intentional asymmetric persistence
+    (2 consecutive blocked frames to trigger, 1 clear frame for immediate release)."""
+
+    def __init__(
+        self,
+        block_narrow_m: float = FURN_BLOCK_NARROW_M,
+        release_narrow_m: float = FURN_RELEASE_NARROW_M,
+        block_front_m: float = FURN_BLOCK_FRONT_M,
+        release_front_m: Optional[float] = None,
+        block_floor_frac: float = FURN_BLOCK_FLOOR_FRAC,
+        release_floor_frac: float = FURN_RELEASE_FLOOR_FRAC,
+        persist_frames: int = FURN_BLOCK_PERSIST_FRAMES,
+    ) -> None:
+        self.block_narrow_m = float(block_narrow_m)
+        self.release_narrow_m = float(release_narrow_m)
+        self.block_front_m = float(block_front_m)
+        self.release_front_m = float(release_front_m) if release_front_m is not None else round(self.block_front_m + 0.20, 3)
+        self.block_floor_frac = float(block_floor_frac)
+        self.release_floor_frac = float(release_floor_frac)
+        self.persist_frames = max(1, int(persist_frames))
+        self.active: bool = False
+        self._blocked_streak: int = 0
+
+    def evaluate_path_blocked(self, narrow_front_m: float, front_m: float, floor_area_frac: float) -> bool:
+        """Single boolean definition of path_blocked with hysteresis."""
+        if self.active:
+            return (
+                float(narrow_front_m) < self.release_narrow_m
+                or float(front_m) < self.release_front_m
+                or float(floor_area_frac) < self.release_floor_frac
+            )
+        return (
+            float(narrow_front_m) < self.block_narrow_m
+            or float(front_m) < self.block_front_m
+            or float(floor_area_frac) < self.block_floor_frac
+        )
+
+    def update(self, vlm_furniture_blocking: bool, narrow_front_m: float, front_m: float, floor_area_frac: float) -> bool:
+        """Update guard state. Triggers after persist_frames consecutive blocked frames; releases in 1 clear frame."""
+        path_blocked = self.evaluate_path_blocked(narrow_front_m, front_m, floor_area_frac)
+        if vlm_furniture_blocking and path_blocked:
+            self._blocked_streak += 1
+            if self._blocked_streak >= self.persist_frames:
+                self.active = True
+        else:
+            self._blocked_streak = 0
+            self.active = False
+        return self.active
+
 
 def _wrap_pi(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
@@ -848,7 +1083,10 @@ def extract_vlm_guidance(
     now_unix: float,
     max_age_sec: float = 14.0,
 ) -> Dict[str, Any]:
-    """Extract safety cues, open/closed doors, close furniture blockers, and clear-floor steering from /go2/vlm/scene."""
+    """Extract safety cues, open/closed doors, close furniture blockers, and clear-floor steering from /go2/vlm/scene.
+
+    Note: `floor_area_frac` is a normalized image-area fraction in [0.0, 1.0] (derived from GrabCut `polygon_area_fraction`).
+    """
     out: Dict[str, Any] = {
         "fresh": False,
         "hazard_stop": False,
@@ -987,6 +1225,9 @@ def compute_slow_vlm_explore_cmd(
     backtrack_steer_rad: float = 0.0,
     robot_yaw_rad: Optional[float] = None,
     forward_is_visited: bool = False,
+    furniture_blocked_override: Optional[bool] = None,
+    commit_past_threshold: bool = False,
+    furn_block_front_m: float = FURN_BLOCK_FRONT_M,
 ) -> Tuple[float, float, str]:
     """Compute Go2-dimension-safe, doors-only-squeezing, backtrack-capable (vx, vyaw, state_reason) exploration command."""
     # 1. Hard IMU posture cutoff
@@ -1079,9 +1320,24 @@ def compute_slow_vlm_explore_cmd(
         and gap_center_clear >= 2.00
     )
     eff_closed_door_ahead = bool(vlm["closed_door_ahead"]) and not lidar_proves_open_doorway
+    # Once Go2 has crossed the doorway plane (s_along > 0) with clear front >= 0.45 m and clear chin bumper,
+    # a late VLM closed-door flip does NOT spin the robot mid-threshold (hard physical bumper/tilt still preempt).
+    if commit_past_threshold and not front_bumper_blocked and front >= 0.45 and not vlm.get("glass_door_ahead", False):
+        eff_closed_door_ahead = False
 
     floor_b = vlm["floor_bearing_rad"]
     floor_area = float(vlm["floor_area_frac"] or 0.0)
+    # Single-boolean furniture guard (uses FurnitureGuardState hysteresis/persistence when provided by node)
+    if furniture_blocked_override is not None:
+        eff_furniture_blocking = bool(furniture_blocked_override)
+    else:
+        path_blocked = (
+            (narrow_front < FURN_BLOCK_NARROW_M)
+            or (front < float(furn_block_front_m))
+            or (floor_area < FURN_BLOCK_FLOOR_FRAC)
+        )
+        eff_furniture_blocking = bool(vlm["furniture_blocking"]) and path_blocked
+
     vlm_hallway_clear = (
         vlm["fresh"]
         and floor_b is not None
@@ -1089,7 +1345,7 @@ def compute_slow_vlm_explore_cmd(
         and abs(floor_b) <= 0.48
         and not vlm["hazard_stop"]
         and not vlm["person_blocking"]
-        and not vlm["furniture_blocking"]
+        and not eff_furniture_blocking
         and not eff_closed_door_ahead
     )
 
@@ -1105,7 +1361,7 @@ def compute_slow_vlm_explore_cmd(
     can_squeeze_door = (
         open_door_bearing_rad is not None
         and not eff_closed_door_ahead
-        and not vlm["furniture_blocking"]
+        and not eff_furniture_blocking
         and not front_bumper_blocked
         and gap_found
         and gap_w >= GO2_MIN_DOOR_WIDTH_M
@@ -1135,7 +1391,7 @@ def compute_slow_vlm_explore_cmd(
         eff_front_blocked
         or eff_side_pinch
         or eff_closed_door_ahead
-        or vlm["furniture_blocking"]
+        or eff_furniture_blocking
     ):
         # Back straight out ONLY when truly boxed into a tight furniture corner (NOT in a normal open hallway!)
         boxed_in = (
@@ -1143,7 +1399,7 @@ def compute_slow_vlm_explore_cmd(
             and not vlm_hallway_clear
             and (
                 (front < 0.65 and min(front_left, front_right) < 0.50)
-                or (vlm["furniture_blocking"] and front < 0.80 and min(front_left, front_right) < 0.52)
+                or (eff_furniture_blocking and front < 0.80 and min(front_left, front_right) < 0.52)
             )
         )
         if boxed_in and can_reverse_safely and not eff_closed_door_ahead:
@@ -1153,7 +1409,7 @@ def compute_slow_vlm_explore_cmd(
             return 0.0, esc_dir * max_vyaw, "CORRIDOR_UTURN"
         if eff_closed_door_ahead and front >= stop_dist_m:
             return 0.0, esc_dir * max_vyaw, "VLM_CLOSED_DOOR_TURN"
-        if vlm["furniture_blocking"] and front >= stop_dist_m:
+        if eff_furniture_blocking and front >= stop_dist_m:
             # Keep committed turn sign while avoiding furniture so left/right ping-pong NEVER occurs!
             if abs(latched_turn_dir) > 0.5:
                 f_dir = latched_turn_dir
@@ -1287,6 +1543,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--uturn-sec", type=float, default=2.30, help="Minimum committed U-turn duration at corridor dead-end.")
     p.add_argument("--loop-return-dist", type=float, default=10.0, help="Min reach (m) before allowing final loop-return home.")
     p.add_argument("--max-duration-sec", type=float, default=600.0, help="Total mapping budget (s); last 20%% reserved for loop closure.")
+    p.add_argument("--furn-block-front-m", type=float, default=FURN_BLOCK_FRONT_M, help="Front LiDAR distance (m) below which VLM furniture avoidance triggers.")
     p.add_argument("--targets-yaml", default="maps/explore_targets.yaml", help="YAML file storing visited Pass-1 exploration targets (T1, T2, ...) for 2nd-pass refinement.")
     p.add_argument("--second-pass", action="store_true", help="Revisit saved Pass-1 targets from --targets-yaml in order to refine map detail & loop closure.")
     p.add_argument("--dry-run", action="store_true", help="Compute and log commands without publishing non-zero /cmd_vel.")
@@ -1363,6 +1620,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self._active_door_start_mono: float = 0.0
             self._active_door_marked: bool = False
             self._door_avoid_hits: int = 0
+            self._door_commit = DoorCommitTracker()
+            self._door_safety_abort_counts: Dict[Tuple[int, int], int] = {}
+            self._furn_guard = FurnitureGuardState(block_front_m=args.furn_block_front_m)
             self._loop_return_active: bool = False
             self._loop_closed: bool = False
 
@@ -2039,18 +2299,82 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if ll_res is not None:
                     long_lidar_b = ll_res[0]
 
-            # VLM-Sync state transitions (only suppress AWAIT_VLM during an ACTUAL verified doorway squeeze!)
-            in_door_squeeze = (
-                open_door_b is not None
-                and (
-                    now_mono < self._door_squeeze_until_mono
-                    or (
-                        doorway_gap is not None
-                        and bool(doorway_gap.get("gap_found"))
-                        and float(doorway_gap.get("gap_width_m", 0.0)) >= GO2_MIN_DOOR_WIDTH_M
+            # Single-tick precedence:
+            # 1. Hard Safety Shields -> 2. Geometric Doorway Commit-Box -> 3. Furniture Guard -> 4. Tactical Command
+            hard_safety_trig = ""
+            if tilt_deg >= 15.0:
+                hard_safety_trig = "tilt"
+            elif not scan_valid:
+                hard_safety_trig = "scan_invalid"
+            elif doorway_gap is not None and bool(doorway_gap.get("front_bumper_blocked")):
+                hard_safety_trig = "chin_bumper"
+            elif vlm_g["hazard_stop"]:
+                hard_safety_trig = "vlm_hazard"
+            elif vlm_g["person_blocking"]:
+                hard_safety_trig = "person"
+
+            in_door_commit = False
+            commit_past_threshold = False
+            if active_door is not None:
+                d_xy = tuple(active_door["door_xy"])
+                d_key = (int(round(d_xy[0])), int(round(d_xy[1])))
+                d_norm = active_door.get("door_normal_yaw")
+                if d_norm is None:
+                    ref_xy = tuple(active_door.get("approach_xy") or pose[:2])
+                    with self._lock:
+                        m_norm = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
+                    if m_norm is not None:
+                        d_norm = estimate_door_normal_yaw(
+                            d_xy, ref_xy, m_norm.data, int(m_norm.info.width), int(m_norm.info.height),
+                            float(m_norm.info.resolution),
+                            (float(m_norm.info.origin.position.x), float(m_norm.info.origin.position.y)),
+                        )
+                    else:
+                        d_norm = estimate_door_normal_yaw(d_xy, ref_xy)
+                    active_door["door_normal_yaw"] = d_norm
+                obs_dw = float(doorway_gap.get("gap_width_m", 0.90)) if (doorway_gap and doorway_gap.get("gap_found")) else float(active_door.get("door_width_m", 0.90))
+                in_zone, _, _ = is_in_door_commit_zone(pose[:2], d_xy, d_norm, door_width_m=obs_dw)
+                if in_zone and not self._door_commit.active and not hard_safety_trig:
+                    self._door_commit.start(
+                        d_xy, d_norm, pose[:2], now_mono, door_width_m=obs_dw,
+                        prior_safety_aborts=self._door_safety_abort_counts.get(d_key, 0),
                     )
-                )
-            )
+                if self._door_commit.active:
+                    closed_flip_now = bool(vlm_g["closed_door_ahead"] or vlm_g.get("glass_door_ahead"))
+                    in_door_commit, c_out, s_along = self._door_commit.update(
+                        pose[:2], now_mono, safety_trigger=hard_safety_trig, closed_flip=closed_flip_now, front_m=front_m
+                    )
+                    commit_past_threshold = bool(in_door_commit and s_along > 0.0)
+                    if c_out.startswith("safety_abort:"):
+                        self._door_safety_abort_counts[d_key] = self._door_commit.safety_aborts
+                        with self._lock:
+                            if self._door_commit.safety_aborts >= MAX_SAFETY_ABORTS_PER_DOOR_COUNT:
+                                self._entered_door_xys.append(d_xy)
+                            else:
+                                self._skipped_doors.append((d_xy, now_mono + DOOR_SAFETY_COOLDOWN_SEC))
+                            self._active_open_door = None
+                        active_door = None
+                        open_door_b = None
+                    elif c_out in ("reclassified_closed", "timeout_stall", "timeout_max"):
+                        with self._lock:
+                            if c_out == "reclassified_closed":
+                                self._entered_door_xys.append(d_xy)
+                            else:
+                                self._skipped_doors.append((d_xy, now_mono + 30.0))
+                            self._active_open_door = None
+                        active_door = None
+                        open_door_b = None
+                    elif c_out == "crossed":
+                        with self._lock:
+                            self._entered_door_xys.append(d_xy)
+                            self._active_open_door = None
+                        active_door = None
+                        open_door_b = None
+            else:
+                self._door_commit.reset()
+
+            # VLM-Sync state transitions (defer AWAIT_VLM ONLY while DoorCommitTracker is committed!)
+            in_door_squeeze = bool(in_door_commit)
             # Cancel backtrack immediately if Go2 is already facing an open hallway!
             if now_mono < self._backtrack_until_mono and front_m >= 1.50 and (
                 doorway_gap is None or (not doorway_gap.get("front_bumper_blocked") and float(doorway_gap.get("narrow_front_m", front_m)) >= 1.80)
@@ -2153,6 +2477,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 for vx_t, vy_t in vt_snap
             )
 
+            # Precedence 3: Single-boolean asymmetric FurnitureGuardState (2-frame trigger, 1-frame release)
+            narrow_now = float(doorway_gap["narrow_front_m"]) if (doorway_gap and "narrow_front_m" in doorway_gap) else front_m
+            vlm_furn_raw = bool(vlm_g["furniture_blocking"])
+            if isinstance(vlm_scene, dict) and isinstance(vlm_scene.get("pose"), dict):
+                v_yaw_f = vlm_scene["pose"].get("yaw")
+                if v_yaw_f is not None and abs(_wrap_pi(float(pose[2]) - float(v_yaw_f))) >= 0.45:
+                    vlm_furn_raw = False
+            eff_furn_blocked = self._furn_guard.update(
+                vlm_furn_raw, narrow_now, front_m, float(vlm_g["floor_area_frac"] or 0.0)
+            )
+
+            # Precedence 4: Tactical exploration command
             vx, vyaw, reason = compute_slow_vlm_explore_cmd(
                 sectors,
                 tilt_deg,
@@ -2179,6 +2515,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 backtrack_steer_rad=backtrack_steer,
                 robot_yaw_rad=pose[2],
                 forward_is_visited=fwd_visited,
+                furniture_blocked_override=eff_furn_blocked,
+                commit_past_threshold=commit_past_threshold,
+                furn_block_front_m=args.furn_block_front_m,
             )
 
             if reason in ("LIDAR_BACKUP", "BACKTRACK_RETREAT") and not backtrack_active:

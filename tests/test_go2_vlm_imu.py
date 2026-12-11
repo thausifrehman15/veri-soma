@@ -2201,6 +2201,43 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
                 self.assertNotIn(why, ("AWAIT_VLM", "VLM_FURNITURE_AVOID_TURN"))
         self.assertTrue(crossed)
 
+    def test_doorway_threshold_gap_flicker_does_not_trigger_corridor_uturn(self) -> None:
+        """Regression test for live frame 1797008960.737: front=0.673 (jambs at +-30 deg), narrow_front=4.129m
+        (wide-open room straight ahead), gap_found=False for 1 tick -> MUST continue OPEN_DOOR_SQUEEZE, never CORRIDOR_UTURN!"""
+        from ros2_rviz.go2_vlm_explorer import compute_slow_vlm_explore_cmd
+
+        now_u = 1797008960.737
+        jamb_sectors = {"front": 0.673, "front_left": 0.72, "front_right": 0.74, "left": 0.90, "right": 0.90, "rear": 2.5}
+        flicker_gap = {
+            "valid_scan": True,
+            "narrow_front_m": 4.129,
+            "front_bumper_blocked": False,
+            "rear_clear": True,
+            "gap_found": False,
+            "gap_width_m": 0.0,
+            "gap_bearing_rad": 0.0,
+            "gap_center_front_m": 4.129,
+        }
+        vx, _, why = compute_slow_vlm_explore_cmd(
+            jamb_sectors, 1.0, None, 0.0, now_unix=now_u, open_door_bearing_rad=0.04, doorway_gap=flicker_gap
+        )
+        self.assertEqual(why, "OPEN_DOOR_SQUEEZE")
+        self.assertGreater(vx, 0.20)
+
+        # Even without an active open_door_bearing_rad, narrow_front=4.13m MUST NOT trigger CORRIDOR_UTURN!
+        _, _, why_no_door = compute_slow_vlm_explore_cmd(
+            jamb_sectors, 1.0, None, 0.0, now_unix=now_u, open_door_bearing_rad=None, doorway_gap=flicker_gap
+        )
+        self.assertNotEqual(why_no_door, "CORRIDOR_UTURN")
+
+        # Hard chin bumper MUST STILL preempt even when narrow_front is deep!
+        bumper_gap = dict(flicker_gap, front_bumper_blocked=True)
+        vx_b, _, why_b = compute_slow_vlm_explore_cmd(
+            jamb_sectors, 1.0, None, 0.0, now_unix=now_u, open_door_bearing_rad=0.04, doorway_gap=bumper_gap
+        )
+        self.assertLessEqual(vx_b, 0.0)
+        self.assertEqual(why_b, "LIDAR_BACKUP")
+
 
 if __name__ == "__main__":
     unittest.main()

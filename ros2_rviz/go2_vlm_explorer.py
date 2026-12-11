@@ -1786,6 +1786,20 @@ def compute_slow_vlm_explore_cmd(
     # 7. STRICTLY DOORS-ONLY Squeeze Mode (ONLY for verified open doors, NEVER between chairs or under tables!)
     #    Wider +-0.95 rad tolerance against noisy VLM depth + 88% LiDAR gap centering stops OPEN_DOOR_SQUEEZE <->
     #    OPEN_DOOR_ENTRY oscillation from steering Go2 into the doorframe jamb!
+    #    Also: when Go2 is physically crossing a verified doorway threshold, the jambs can briefly slip past +-58 deg
+    #    or flicker gap_width just below 0.52m for a single 100ms tick while narrow_front (+-8 deg) is wide open (>=1.5m)
+    #    and the physical chin bumper box (+-0.19m) is completely clear — keep squeezing straight through instead of
+    #    dropping into a latched CORRIDOR_UTURN between the jambs!
+    threshold_corridor_clear = (
+        open_door_bearing_rad is not None
+        and abs(open_door_bearing_rad) <= 0.45
+        and doorway_gap is not None
+        and front < clear_dist_m
+        and not eff_closed_door_ahead
+        and not eff_furniture_blocking
+        and not front_bumper_blocked
+        and narrow_front >= 1.50
+    )
     can_squeeze_door = (
         open_door_bearing_rad is not None
         and not eff_closed_door_ahead
@@ -1796,8 +1810,8 @@ def compute_slow_vlm_explore_cmd(
         and abs(_wrap_pi(gap_b - open_door_bearing_rad)) <= 0.95
         and max(narrow_front, gap_center_clear) >= 0.55
     )
-    if can_squeeze_door and abs(latched_turn_dir) < 0.5:
-        squeeze_b = 0.88 * gap_b + 0.12 * open_door_bearing_rad
+    if (can_squeeze_door or threshold_corridor_clear) and abs(latched_turn_dir) < 0.5:
+        squeeze_b = (0.88 * gap_b + 0.12 * open_door_bearing_rad) if can_squeeze_door else float(open_door_bearing_rad)
         if abs(squeeze_b) > 0.30 or (narrow_front < 0.52 and gap_center_clear >= 0.90 and abs(squeeze_b) > 0.08):
             turn_rate = min(max_vyaw, max(0.55, 1.45 * abs(squeeze_b)))
             return 0.0, round(math.copysign(turn_rate, squeeze_b), 3), "OPEN_DOOR_SQUEEZE_TURN"
@@ -1813,8 +1827,8 @@ def compute_slow_vlm_explore_cmd(
                 return 0.0, math.copysign(max_vyaw, latched_turn_dir), ("CORRIDOR_UTURN" if latched_uturn else "LIDAR_AVOID_TURN")
 
     # Dynamic forward obstacle trigger: in an empty straight hallway or right inside an open doorway, trust narrow_front over wide jamb grazes!
-    eff_front_blocked = (narrow_front < stop_dist_m) if ((vlm_hallway_clear and narrow_front >= 1.25) or lidar_proves_open_doorway) else (front < stop_dist_m)
-    eff_side_pinch = min(front_left, front_right) < (0.28 if lidar_proves_open_doorway else (0.30 if vlm_hallway_clear else 0.36))
+    eff_front_blocked = (narrow_front < stop_dist_m) if ((vlm_hallway_clear and narrow_front >= 1.25) or lidar_proves_open_doorway or threshold_corridor_clear) else (front < stop_dist_m)
+    eff_side_pinch = min(front_left, front_right) < (0.28 if (lidar_proves_open_doorway or threshold_corridor_clear) else (0.30 if vlm_hallway_clear else 0.36))
     if (
         eff_front_blocked
         or eff_side_pinch
@@ -1832,7 +1846,14 @@ def compute_slow_vlm_explore_cmd(
         )
         if boxed_in and can_reverse_safely and not eff_closed_door_ahead:
             return -0.24, 0.0, "BACKTRACK_RETREAT"
-        is_dead_end = (front < stop_dist_m) and (front_left < 1.15) and (front_right < 1.15) and not lidar_proves_open_doorway
+        # A passage with >= 1.50m clear narrow_front straight ahead is NOT a dead end (e.g. doorway jambs grazing +-30 deg)!
+        is_dead_end = (
+            (front < stop_dist_m)
+            and (narrow_front < 1.50)
+            and (front_left < 1.15)
+            and (front_right < 1.15)
+            and not lidar_proves_open_doorway
+        )
         if is_dead_end:
             return 0.0, esc_dir * max_vyaw, "CORRIDOR_UTURN"
         if eff_closed_door_ahead and front >= stop_dist_m:

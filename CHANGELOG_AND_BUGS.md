@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-11 (18:20) — Fix Doorway-Threshold 1-Tick `gap=None` Flicker Triggering Latched `CORRIDOR_UTURN`
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Go2 walked cleanly into open doorway `(-8.4, -3.7)` for 11.9 s (`narrow_front=4.316 m`), then abruptly spun `CORRIDOR_UTURN` -> `LIDAR_BACKUP` at `18:09:20` (`front=0.673 m, narrow_front=4.129 m, gap=None`). | At the doorway jambs, wide `±30°` `front` + `front_left`/`front_right` read the jambs (`0.67 m`), and `gap_width_m` flickered below `0.52 m` (`gap=None`) for one 100 ms tick. `can_squeeze_door` required `gap_found=True`, so it fell through to `is_dead_end` (which ignored `narrow_front=4.13 m`) and latched a 2.3 s `CORRIDOR_UTURN` that spun Go2 into the jamb even though `gap` recovered to `0.77 m` on the very next tick. | Added `threshold_corridor_clear` in [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py) so `OPEN_DOOR_SQUEEZE` continues on `open_door_bearing_rad` whenever `narrow_front >= 1.50 m` and the physical chin bumper is clear, and gated `is_dead_end` (`CORRIDOR_UTURN`) on `narrow_front < 1.50 m`. Added regression test `test_doorway_threshold_gap_flicker_does_not_trigger_corridor_uturn` in [tests/test_go2_vlm_imu.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_vlm_imu.py). |
+
+### Verification
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **176/176 OK** (`0` failures, `0` errors).
+
+---
+
 ## 2026-12-11 (17:15) — Three-Commit Live Mapping Upgrade: Closed-Door Protection (`glass_suspect`), Wall-Aligned Commit Box + Hysteresis Furniture Guard, and Two-Phase `MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN`
 
 ### Changes Made (3 Atomic Local Commits)

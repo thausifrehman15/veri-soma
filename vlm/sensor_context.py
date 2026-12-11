@@ -369,6 +369,41 @@ def _lookup_lidar_opening_depth(
     return round(float(np.percentile(eff, 75.0)), 3)
 
 
+def detect_glass_suspect_door(
+    vlm_state: str,
+    x_norm: float,
+    approx_dist_m: Optional[float],
+    scan_ranges: Sequence[float] = (),
+    angle_min: float = -math.pi,
+    angle_inc: float = (2.0 * math.pi) / 360.0,
+    hfov_rad: float = GO2_CAMERA_HFOV_RAD,
+) -> bool:
+    """Detect LiDAR-sees-through + VLM-closed contradiction (characteristic of a closed glass door)."""
+    st = (vlm_state or "").strip().lower()
+    if st not in ("closed", "shut") or not scan_ranges:
+        return False
+    xc = max(0.0, min(1.0, float(x_norm)))
+    bearing_cam = (0.5 - xc) * float(hfov_rad)
+    est_d = float(approx_dist_m) if (approx_dist_m is not None and math.isfinite(float(approx_dist_m))) else 2.0
+    opening_d = _lookup_lidar_opening_depth(bearing_cam, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
+    if opening_d is None or opening_d < 3.2:
+        return False
+    jamb_degs = (14.0, 24.0, 34.0, 44.0) if opening_d >= 4.0 else (14.0, 24.0, 34.0)
+    left_flanks = [
+        f for deg in jamb_degs
+        for f in (lookup_lidar_range_at_bearing(bearing_cam + math.radians(deg), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0)),)
+        if f is not None
+    ]
+    right_flanks = [
+        f for deg in jamb_degs
+        for f in (lookup_lidar_range_at_bearing(bearing_cam - math.radians(deg), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0)),)
+        if f is not None
+    ]
+    has_left_jamb = any(f <= max(est_d + 0.95, 3.2) and (opening_d - f) >= 0.75 for f in left_flanks)
+    has_right_jamb = any(f <= max(est_d + 0.95, 3.2) and (opening_d - f) >= 0.75 for f in right_flanks)
+    return bool(has_left_jamb and has_right_jamb and (opening_d > (est_d + 1.40) or (est_d <= 1.6 and opening_d >= 4.0)))
+
+
 def resolve_door_open_state(
     label: str,
     vlm_state: str,
@@ -379,43 +414,21 @@ def resolve_door_open_state(
     angle_inc: float = (2.0 * math.pi) / 360.0,
     hfov_rad: float = GO2_CAMERA_HFOV_RAD,
 ) -> str:
-    """Fuse VLM visual door state ('open'|'closed') with 2D LiDAR depth through the doorway."""
-    if "glass" in (label or "").lower():
-        return "closed"
+    """Resolve visual door state ('open'|'closed'); 2D LiDAR NEVER overrides VLM 'closed' into 'open'."""
     st = (vlm_state or "").strip().lower()
+    if "glass" in (label or "").lower():
+        return "open" if st in ("open", "opened", "ajar") else "closed"
     if st in ("open", "opened", "ajar"):
         return "open"
+    if st in ("closed", "shut"):
+        # Never promote VLM 'closed' -> 'open' from LiDAR (2D LiDAR penetrates glass doors and recessed alcoves;
+        # re-classification to 'open' must come from fresh VLM observations in SemanticMapStore).
+        return "closed"
 
     xc = max(0.0, min(1.0, float(x_norm)))
     bearing_cam = (0.5 - xc) * float(hfov_rad)
     est_d = float(approx_dist_m) if (approx_dist_m is not None and math.isfinite(float(approx_dist_m))) else 2.0
-
-    if st in ("closed", "shut"):
-        # Close-up VLM frames can see a swung-open wooden door leaf and mislabel an OPEN doorway as 'closed'.
-        # However, a recessed CLOSED door in a narrow corridor can have closer corridor side walls (~1.0m) while the
-        # closed door slab sits at ~2.0-2.6m! Therefore ONLY override VLM 'closed' -> 'open' when LiDAR shoots DEEP
-        # (>=3.2m AND >=1.4m past est_d, or >=4.0m close-up) past closer left & right doorframe jambs!
-        if scan_ranges:
-            opening_d = _lookup_lidar_opening_depth(bearing_cam, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
-            if opening_d is not None and opening_d >= 3.2:
-                jamb_degs = (14.0, 24.0, 34.0, 44.0) if opening_d >= 4.0 else (14.0, 24.0, 34.0)
-                left_flanks = [
-                    f for deg in jamb_degs
-                    for f in (lookup_lidar_range_at_bearing(bearing_cam + math.radians(deg), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0)),)
-                    if f is not None
-                ]
-                right_flanks = [
-                    f for deg in jamb_degs
-                    for f in (lookup_lidar_range_at_bearing(bearing_cam - math.radians(deg), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0)),)
-                    if f is not None
-                ]
-                has_left_jamb = any(f <= max(est_d + 0.95, 3.2) and (opening_d - f) >= 0.75 for f in left_flanks)
-                has_right_jamb = any(f <= max(est_d + 0.95, 3.2) and (opening_d - f) >= 0.75 for f in right_flanks)
-                if has_left_jamb and has_right_jamb and (opening_d > (est_d + 1.40) or (est_d <= 1.6 and opening_d >= 4.0)):
-                    return "open"
-        return "closed"
-
-    # Fallback when VLM omits state: if LiDAR ray shoots >1.0m past expected doorframe (or inf), doorway is open!
+    # Fallback when VLM omits state: if LiDAR ray shoots >1.0m past expected doorframe (or inf), doorway is open
     lidar_r = lookup_lidar_range_at_bearing(bearing_cam, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
     if lidar_r is None or lidar_r > (est_d + 1.0):
         return "open"
@@ -496,24 +509,29 @@ def verify_and_filter_vlm_objects(
                     continue
             d_state = resolve_door_open_state(lbl, orig_vlm_state, xn, est_d, scan_ranges, angle_min=angle_min, angle_inc=angle_inc)
             c["state"] = d_state
-            if orig_vlm_state in ("closed", "shut") and d_state == "open":
-                c["door_state_override"] = "vlm_closed_lidar_open"
+            glass_suspect = detect_glass_suspect_door(
+                orig_vlm_state, xn, est_d, scan_ranges, angle_min=angle_min, angle_inc=angle_inc, hfov_rad=hfov_rad
+            )
+            if glass_suspect:
+                c["glass_suspect"] = True
             flank_l2 = lookup_lidar_range_at_bearing(bearing + math.radians(24.0), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0))
             flank_r2 = lookup_lidar_range_at_bearing(bearing - math.radians(24.0), scan_ranges, angle_min=angle_min, angle_inc=angle_inc, window_rad=math.radians(6.0))
             flanks = [f for f in (flank_l, flank_r, flank_l2, flank_r2) if f is not None]
             if d_state == "closed":
-                # A closed door must lie on a real wall surface AND have plausible room-door proportions (not a low cabinet or blank full wall)
-                if lidar_r is None or lidar_r > max_door_d:
-                    continue
-                if is_grounded_qwen3:
-                    bx1, by1, bx2, by2 = [float(v) for v in c["bbox_1000"][:4]]
-                    bw, bh = bx2 - bx1, by2 - by1
-                    if bh < 260.0 or by1 > 460.0 or bw > 680.0:
+                # A closed glass-suspect door lets 2D LiDAR shoot through the glass between real flanking jambs —
+                # retain it as CLOSED + glass_suspect rather than dropping it or promoting it to OPEN!
+                if not glass_suspect:
+                    if lidar_r is None or lidar_r > max_door_d:
                         continue
-                wall_tol = 1.15 if is_grounded_qwen3 else 0.55
-                has_wall_continuity = any(abs(f - lidar_r) <= wall_tol for f in flanks)
-                if not has_wall_continuity:
-                    continue
+                    if is_grounded_qwen3:
+                        bx1, by1, bx2, by2 = [float(v) for v in c["bbox_1000"][:4]]
+                        bw, bh = bx2 - bx1, by2 - by1
+                        if bh < 260.0 or by1 > 460.0 or bw > 680.0:
+                            continue
+                    wall_tol = 1.15 if is_grounded_qwen3 else 0.55
+                    has_wall_continuity = any(abs(f - lidar_r) <= wall_tol for f in flanks)
+                    if not has_wall_continuity:
+                        continue
             else:
                 # Strict VLM + LiDAR mutual agreement: an open door MUST have navigable LiDAR depth ahead AND flanking doorframe walls!
                 # Use 75th-percentile opening depth + wider +-44/54 deg flanks so close-up (0.5-1.3m) open doors aren't rejected!

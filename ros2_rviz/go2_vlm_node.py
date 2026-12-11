@@ -1511,6 +1511,9 @@ class Go2SomaVLMNode(Node):
                                     notes=str(obj.get("notes", "")),
                                     dist_source=dsrc,
                                     visual_desc=vis_desc,
+                                    glass_suspect=bool(obj.get("glass_suspect", False)),
+                                    door_state_source=str(obj.get("door_state_source", "")),
+                                    door_material=str(obj.get("door_material", "")),
                                 )
                             is_pending = bool(entry.get("pending_confirmation"))
                             if is_pending:
@@ -1518,10 +1521,10 @@ class Go2SomaVLMNode(Node):
                                     f"{lbl}[{entry.get('observations', 1)}/{self.args.min_confirm_obs}?]@({mx:+.2f},{my:+.2f})"
                                 )
                             else:
-                                if obj.get("door_state_override") == "vlm_closed_lidar_open":
+                                if obj.get("glass_suspect"):
                                     self.get_logger().warning(
-                                        f"[DOOR/LIDAR-OPEN] VLM saw close-up door(closed) at ({mx:+.2f},{my:+.2f}) "
-                                        f"(est={ap_d}m) — LiDAR confirms open passage between jambs; keeping OPEN!"
+                                        f"[DOOR/GLASS-SUSPECT] VLM saw door(closed) at ({mx:+.2f},{my:+.2f}) "
+                                        f"(est={ap_d}m) while LiDAR sees through jambs — keeping CLOSED + glass_suspect=True!"
                                     )
                                 if entry.get("close_up_closed_ignored"):
                                     self.get_logger().warning(

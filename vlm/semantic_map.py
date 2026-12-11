@@ -17,6 +17,20 @@ from scripts.go2_goto_marker import resolve_safe_station_goal
 
 PERSON_LABELS = {"person", "people", "human", "pedestrian", "man", "woman", "worker"}
 DOOR_LABELS = {"door", "doorway", "glass_door", "office_door", "exit_door"}
+DOOR_STATE_STALE_SEC = 180.0
+DOOR_DISTINCT_POSE_MIN_M = 0.40
+DOOR_CLOSE_RANGE_M = 1.50
+DOOR_MID_RANGE_M = 3.00
+
+
+def door_distance_confidence(dist_m: float) -> float:
+    """Distance-weighted VLM door-state confidence: 1.0 (<1.5 m), 0.65 (1.5-3.0 m), 0.35 (>3.0 m)."""
+    d = float(dist_m)
+    if d < DOOR_CLOSE_RANGE_M:
+        return 1.0
+    if d <= DOOR_MID_RANGE_M:
+        return 0.65
+    return 0.35
 TEMPORARY_LABELS = {"chair", "stool", "armchair", "trash_bin", "plant"}
 
 ORDINAL_WORDS: Dict[str, int] = {
@@ -190,6 +204,10 @@ class SemanticMapStore:
         notes: str = "",
         dist_source: str = "lidar_fused",
         visual_desc: Optional[Sequence[float]] = None,
+        glass_suspect: bool = False,
+        door_state_source: str = "",
+        door_material: str = "",
+        now_unix: Optional[float] = None,
     ) -> Dict[str, Any]:
         norm_label = (label or "object").strip().lower()
         cat = classify_object_category(norm_label)
@@ -197,8 +215,9 @@ class SemanticMapStore:
             return self.upsert_person(obj_xy=obj_xy, state=state or "standing", confidence=confidence, notes=notes)
 
         persistence = classify_object_persistence(norm_label)
-        now_u = round(time.time(), 2)
+        now_u = round(float(now_unix) if now_unix is not None else time.time(), 2)
         ox, oy = float(obj_xy[0]), float(obj_xy[1])
+        rx_in, ry_in = float(robot_xy[0]), float(robot_xy[1])
         norm_state = (state or "").strip().lower()
         # Keep state strictly for doors (open/closed) and displays (on/off); ignore standing/sitting leaked onto furniture
         if cat == "door":
@@ -224,28 +243,91 @@ class SemanticMapStore:
                 sgx, sgy, syaw, _ = resolve_safe_station_goal(rgx, rgy, ryaw, self.map_yaml_path)
                 prev_state = str(lm.get("state", ""))
                 state_change = ""
-                robot_to_door_m = math.hypot(float(robot_xy[0]) - px, float(robot_xy[1]) - py)
-                # Protect already-confirmed OPEN doors from close-up (<1.65m) VLM mislabeling of the swung-open door leaf!
-                if cat == "door" and prev_state == "open" and norm_state == "closed" and robot_to_door_m < 1.65:
-                    lm["close_up_closed_ignored"] = True
-                    lm["last_seen_unix"] = now_u
-                    lm["last_seen_iso"] = _now_iso()
-                    return lm
-                lm.pop("close_up_closed_ignored", None)
-                # Require 2 consecutive verified 'open' observations before flipping a confirmed CLOSED door back to OPEN!
-                if cat == "door" and prev_state == "closed" and norm_state == "open" and self.min_confirm_observations >= 2:
-                    streak = int(lm.get("_open_flip_streak", 0)) + 1
-                    if streak < 2:
-                        lm["_open_flip_streak"] = streak
-                        lm["open_flip_pending"] = True
-                        lm["last_seen_unix"] = now_u
-                        lm["last_seen_iso"] = _now_iso()
-                        return lm
-                    lm.pop("_open_flip_streak", None)
+                robot_to_door_m = math.hypot(rx_in - px, ry_in - py)
+                if cat == "door" and norm_state:
+                    new_conf = door_distance_confidence(robot_to_door_m)
+                    prev_conf = float(lm.get("state_confidence", 0.65) or 0.65)
+                    prev_updated = float(lm.get("state_updated_unix", lm.get("last_seen_unix", now_u)) or now_u)
+                    is_glass_guarded = bool(lm.get("glass_suspect")) or norm_label == "glass_door"
+                    # Staleness decay applies ONLY to non-glass-suspect doors (glass_suspect stays protected!)
+                    if (not is_glass_guarded) and (now_u - prev_updated) > DOOR_STATE_STALE_SEC:
+                        eff_prev_conf = min(prev_conf, 0.30)
+                    else:
+                        eff_prev_conf = prev_conf
+
+                    if glass_suspect and norm_state == "closed":
+                        lm["glass_suspect"] = True
+                        is_glass_guarded = True
+
+                    lm.pop("close_up_closed_ignored", None)
                     lm.pop("open_flip_pending", None)
-                elif cat == "door" and norm_state == "closed":
-                    lm.pop("_open_flip_streak", None)
-                    lm.pop("open_flip_pending", None)
+                    lm.pop("state_flip_pending", None)
+
+                    if prev_state and norm_state != prev_state:
+                        src_low = (door_state_source or "").strip().lower()
+                        mat_low = (door_material or "").strip().lower()
+                        is_explicit_glass = (norm_label == "glass_door") or (mat_low == "glass")
+                        immediate_closed = (
+                            prev_state == "open"
+                            and norm_state == "closed"
+                            and (src_low == "cpu_joined_handle_pair_rule" or is_explicit_glass)
+                        )
+                        # Close-up generic wooden-leaf guard on already-OPEN doors (exempting handle-rule & explicit glass)
+                        if prev_state == "open" and norm_state == "closed" and (not immediate_closed) and robot_to_door_m < 1.65:
+                            lm["close_up_closed_ignored"] = True
+                            lm["last_seen_unix"] = now_u
+                            lm["last_seen_iso"] = _now_iso()
+                            return lm
+
+                        # Distinct-pose consecutive streak tracking: repeats from < 0.40 m are ignored (unchanged)
+                        prev_target = str(lm.get("_state_flip_target", ""))
+                        prev_pose = lm.get("_state_flip_last_pose_xy")
+                        if prev_target != norm_state or not prev_pose:
+                            streak = 1
+                            lm["_state_flip_target"] = norm_state
+                            lm["_state_flip_streak"] = streak
+                            lm["_state_flip_last_pose_xy"] = [round(rx_in, 3), round(ry_in, 3)]
+                        elif math.hypot(rx_in - float(prev_pose[0]), ry_in - float(prev_pose[1])) >= DOOR_DISTINCT_POSE_MIN_M:
+                            streak = int(lm.get("_state_flip_streak", 1)) + 1
+                            lm["_state_flip_streak"] = streak
+                            lm["_state_flip_last_pose_xy"] = [round(rx_in, 3), round(ry_in, 3)]
+                        else:
+                            streak = int(lm.get("_state_flip_streak", 1))
+
+                        if prev_state == "closed" and norm_state == "open":
+                            close_open_allowed = (
+                                new_conf > eff_prev_conf
+                                and ((not is_glass_guarded) or (is_explicit_glass and robot_to_door_m < DOOR_CLOSE_RANGE_M))
+                            )
+                            allow_flip = close_open_allowed or (streak >= 2)
+                        else:
+                            # Symmetric open -> closed: immediate on handle_rule / glass_door(closed), else higher conf or 2 distinct poses
+                            allow_flip = immediate_closed or (new_conf > eff_prev_conf) or (streak >= 2)
+
+                        if not allow_flip:
+                            if prev_state == "closed" and norm_state == "open":
+                                lm["open_flip_pending"] = True
+                            lm["state_flip_pending"] = True
+                            lm["last_seen_unix"] = now_u
+                            lm["last_seen_iso"] = _now_iso()
+                            return lm
+
+                        # Approved flip: clear pending state & update confidence/timestamp
+                        lm.pop("_state_flip_target", None)
+                        lm.pop("_state_flip_streak", None)
+                        lm.pop("_state_flip_last_pose_xy", None)
+                        lm["state_confidence"] = round(new_conf, 3)
+                        lm["state_updated_unix"] = now_u
+                        if norm_state == "open":
+                            lm["glass_suspect"] = False
+                    else:
+                        # Same-state observation: clear any opposite-state streak and strengthen confidence
+                        lm.pop("_state_flip_target", None)
+                        lm.pop("_state_flip_streak", None)
+                        lm.pop("_state_flip_last_pose_xy", None)
+                        lm["state_confidence"] = round(max(eff_prev_conf, new_conf), 3)
+                        lm["state_updated_unix"] = now_u
+
                 if norm_state and prev_state and norm_state != prev_state:
                     state_change = f"{prev_state}->{norm_state}"
                 if norm_state:
@@ -325,6 +407,11 @@ class SemanticMapStore:
             "last_seen_unix": now_u,
             "last_seen_iso": _now_iso(),
         }
+        if cat == "door":
+            entry["state_confidence"] = round(door_distance_confidence(math.hypot(rx_in - ox, ry_in - oy)), 3)
+            entry["state_updated_unix"] = now_u
+            if glass_suspect or (norm_label == "glass_door" and norm_state == "closed"):
+                entry["glass_suspect"] = True
         if visual_desc:
             entry["visual_desc"] = list(visual_desc)
         self._next_lm_id += 1

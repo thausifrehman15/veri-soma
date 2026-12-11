@@ -219,7 +219,8 @@ class Go2SomaFuseTests(unittest.TestCase):
 
             d1 = reloaded.upsert_landmark("door", (4.0, 0.0), (1.0, 0.0), state="closed")
             self.assertEqual(d1["state"], "closed")
-            d2 = reloaded.upsert_landmark("door", (4.05, 0.02), (1.0, 0.0), state="open")
+            # Close-range (<1.5m) fresh VLM 'open' overrides a far (3.0m) 'closed' verdict
+            d2 = reloaded.upsert_landmark("door", (4.05, 0.02), (3.0, 0.0), state="open")
             self.assertEqual(d2["state"], "open")
             self.assertEqual(d2["state_change"], "closed->open")
 
@@ -444,7 +445,11 @@ class Go2SomaFuseTests(unittest.TestCase):
             d_open = store.upsert_landmark("door", (3.0, 1.0), (1.0, 1.0), state="open", confidence=0.88)
             self.assertFalse(d_open.get("pending_confirmation", False))
             self.assertEqual(d_open["state"], "open")
-            d_closed = store.upsert_landmark("door", (4.2, 1.1), (1.0, 1.0), state="closed", confidence=0.88)
+            # Symmetric open->closed requires 2 distinct poses (or higher conf / handle_rule)
+            d_closed_1 = store.upsert_landmark("door", (4.2, 1.1), (1.0, 1.0), state="closed", confidence=0.88)
+            self.assertEqual(d_closed_1["state"], "open")
+            self.assertTrue(d_closed_1.get("state_flip_pending", False))
+            d_closed = store.upsert_landmark("door", (4.2, 1.1), (0.5, 1.0), state="closed", confidence=0.88)
             self.assertEqual(d_closed["id"], d_open["id"])
             self.assertEqual(d_closed["state"], "closed")
             self.assertEqual(d_closed["state_change"], "open->closed")
@@ -1159,11 +1164,11 @@ class Go2SomaFuseTests(unittest.TestCase):
             self.assertTrue(r_closed_1.get("pending_confirmation"))  # Single-frame closed door NOT pinned yet!
             r_closed_2 = store.upsert_landmark("door", (2.1, 0.0), (0.0, 0.0), state="closed")
             self.assertFalse(r_closed_2.get("pending_confirmation", False))
-            # Flipping a confirmed CLOSED door back to OPEN requires 2 consecutive verified open sightings!
+            # Flipping a confirmed CLOSED door back to OPEN requires 2 consecutive DISTINCT-pose (>=0.40m) open sightings!
             r_flip_1 = store.upsert_landmark("door", (2.1, 0.0), (0.0, 0.0), state="open")
             self.assertEqual(r_flip_1["state"], "closed")
             self.assertTrue(r_flip_1.get("open_flip_pending", False))
-            r_flip_2 = store.upsert_landmark("door", (2.1, 0.0), (0.0, 0.0), state="open")
+            r_flip_2 = store.upsert_landmark("door", (2.1, 0.0), (0.5, 0.0), state="open")
             self.assertEqual(r_flip_2["state"], "open")
             self.assertEqual(r_flip_2["state_change"], "closed->open")
             r_open_1 = store.upsert_landmark("door", (5.0, 0.0), (3.0, 0.0), state="open")
@@ -1173,17 +1178,17 @@ class Go2SomaFuseTests(unittest.TestCase):
             self.assertEqual(r_close_flip["state"], "open")
             self.assertTrue(r_close_flip.get("close_up_closed_ignored", False))
 
-        # Close-up VLM says door(closed) at 1.1m, but LiDAR shoots 4.2m straight between jambs at +-44 deg -> OPEN!
+        # Close-up VLM says door(closed) at 1.1m while LiDAR shoots 4.2m between jambs -> stays CLOSED + glass_suspect=True!
         close_jamb_ranges = [1.0 if abs(ang_min + i * ang_inc) >= math.radians(38.0) else 4.2 for i in range(360)]
-        reclass_open = verify_and_filter_vlm_objects(
+        reclass_closed = verify_and_filter_vlm_objects(
             [{"label": "door", "state": "closed", "x_norm": 0.5, "approx_dist_m": 1.1, "bbox_1000": [350, 120, 650, 880]}],
             close_jamb_ranges,
             ang_min,
             ang_inc,
         )
-        self.assertEqual(len(reclass_open), 1)
-        self.assertEqual(reclass_open[0]["state"], "open")
-        self.assertEqual(reclass_open[0].get("door_state_override"), "vlm_closed_lidar_open")
+        self.assertEqual(len(reclass_closed), 1)
+        self.assertEqual(reclass_closed[0]["state"], "closed")
+        self.assertTrue(reclass_closed[0].get("glass_suspect", False))
 
         # Glass door MUST ALWAYS remain closed even when LiDAR passes straight through it!
         from vlm.sensor_context import resolve_door_open_state
@@ -1500,6 +1505,131 @@ class Go2SomaFuseTests(unittest.TestCase):
         self.assertIn("handle_rule", res.parsed)
         self.assertEqual(res.parsed["handle_rule"]["added_vlm_requests"], 0)
         self.assertFalse(res.parsed["handle_rule"]["waited_for_cpu"])
+
+
+class DoorReclassificationTests(unittest.TestCase):
+    def test_closed_door_never_promoted_by_lidar_sets_glass_suspect(self) -> None:
+        from vlm.sensor_context import detect_glass_suspect_door, resolve_door_open_state, verify_and_filter_vlm_objects
+
+        ang_min = -math.pi
+        ang_inc = (2.0 * math.pi) / 360.0
+        glass_scan = [1.1 if abs(ang_min + i * ang_inc) >= math.radians(34.0) else 4.5 for i in range(360)]
+        self.assertEqual(resolve_door_open_state("door", "closed", 0.5, 1.2, glass_scan, ang_min, ang_inc), "closed")
+        self.assertTrue(detect_glass_suspect_door("closed", 0.5, 1.2, glass_scan, ang_min, ang_inc))
+        verified = verify_and_filter_vlm_objects(
+            [{"label": "door", "state": "closed", "x_norm": 0.5, "approx_dist_m": 1.2, "bbox_1000": [320, 120, 680, 880]}],
+            glass_scan,
+            ang_min,
+            ang_inc,
+        )
+        self.assertEqual(len(verified), 1)
+        self.assertEqual(verified[0]["state"], "closed")
+        self.assertTrue(verified[0].get("glass_suspect"))
+
+    def test_inverse_far_closed_flipped_by_close_vlm_open(self) -> None:
+        from vlm.semantic_map import SemanticMapStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SemanticMapStore(semantic_yaml_path=Path(tmp) / "sem.yaml", min_confirm_observations=1)
+            d0 = store.upsert_landmark("door", (4.0, 0.0), (0.0, 0.0), state="closed", now_unix=1000.0)
+            self.assertEqual(d0["state"], "closed")
+            self.assertAlmostEqual(d0["state_confidence"], 0.35, places=2)
+            # Close-range (<1.5 m) fresh VLM 'open' overrides far (4 m) 'closed' immediately
+            d1 = store.upsert_landmark("door", (4.0, 0.0), (2.9, 0.0), state="open", now_unix=1010.0)
+            self.assertEqual(d1["state"], "open")
+            self.assertEqual(d1["state_change"], "closed->open")
+            self.assertAlmostEqual(d1["state_confidence"], 1.0, places=2)
+
+    def test_distinct_pose_streak_and_same_pose_ignored(self) -> None:
+        from vlm.semantic_map import SemanticMapStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SemanticMapStore(semantic_yaml_path=Path(tmp) / "sem.yaml", min_confirm_observations=1)
+            # Pin closed at close range (conf=1.0)
+            store.upsert_landmark("door", (4.0, 0.0), (3.0, 0.0), state="closed", now_unix=1000.0)
+            # First open read at (2.0, 0.0) -> pending (streak=1)
+            r1 = store.upsert_landmark("door", (4.0, 0.0), (2.0, 0.0), state="open", now_unix=1005.0)
+            self.assertEqual(r1["state"], "closed")
+            self.assertTrue(r1.get("open_flip_pending"))
+            # Repeat from nearly same pose (<0.40 m) -> ignored (streak unchanged at 1)
+            r2 = store.upsert_landmark("door", (4.0, 0.0), (2.15, 0.05), state="open", now_unix=1008.0)
+            self.assertEqual(r2["state"], "closed")
+            self.assertEqual(r2.get("_state_flip_streak"), 1)
+            # Distinct pose (>=0.40 m away) -> streak=2 -> flips to open!
+            r3 = store.upsert_landmark("door", (4.0, 0.0), (2.55, 0.0), state="open", now_unix=1012.0)
+            self.assertEqual(r3["state"], "open")
+            self.assertEqual(r3["state_change"], "closed->open")
+
+    def test_intervening_closed_resets_open_streak(self) -> None:
+        from vlm.semantic_map import SemanticMapStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SemanticMapStore(semantic_yaml_path=Path(tmp) / "sem.yaml", min_confirm_observations=1)
+            store.upsert_landmark("door", (4.0, 0.0), (3.0, 0.0), state="closed", now_unix=1000.0)
+            r1 = store.upsert_landmark("door", (4.0, 0.0), (2.0, 0.0), state="open", now_unix=1005.0)
+            self.assertEqual(r1["state"], "closed")
+            # Intervening closed read resets pending open streak
+            r_mid = store.upsert_landmark("door", (4.0, 0.0), (2.2, 0.0), state="closed", now_unix=1008.0)
+            self.assertIsNone(r_mid.get("_state_flip_streak"))
+            # Next open from distinct pose starts streak back at 1 (still closed!)
+            r2 = store.upsert_landmark("door", (4.0, 0.0), (1.5, 0.0), state="open", now_unix=1012.0)
+            self.assertEqual(r2["state"], "closed")
+            self.assertEqual(r2.get("_state_flip_streak"), 1)
+
+    def test_glass_suspect_immune_to_staleness_decay_and_open_glass_carveout(self) -> None:
+        from vlm.semantic_map import DOOR_STATE_STALE_SEC, SemanticMapStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SemanticMapStore(semantic_yaml_path=Path(tmp) / "sem.yaml", min_confirm_observations=1)
+            d0 = store.upsert_landmark("door", (4.0, 0.0), (2.2, 0.0), state="closed", glass_suspect=True, now_unix=1000.0)
+            self.assertTrue(d0.get("glass_suspect"))
+            # Even after >180 s staleness, a far (4 m, conf=0.35) open misread MUST NOT flip a glass_suspect door!
+            d_stale_far = store.upsert_landmark(
+                "door", (4.0, 0.0), (0.0, 0.0), state="open", now_unix=1000.0 + DOOR_STATE_STALE_SEC + 30.0
+            )
+            self.assertEqual(d_stale_far["state"], "closed")
+            # Reset streak via closed, then verify explicit close-range (<1.5 m) 'open glass door' carve-out DOES flip it!
+            store.upsert_landmark("door", (4.0, 0.0), (2.0, 0.0), state="closed", glass_suspect=True, now_unix=1250.0)
+            d_close_glass = store.upsert_landmark(
+                "door", (4.0, 0.0), (3.0, 0.0), state="open", door_material="glass", now_unix=1260.0
+            )
+            self.assertEqual(d_close_glass["state"], "open")
+            self.assertFalse(d_close_glass.get("glass_suspect", False))
+
+    def test_non_glass_staleness_decay_allows_recheck(self) -> None:
+        from vlm.semantic_map import DOOR_STATE_STALE_SEC, SemanticMapStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SemanticMapStore(semantic_yaml_path=Path(tmp) / "sem.yaml", min_confirm_observations=1)
+            store.upsert_landmark("door", (4.0, 0.0), (3.0, 0.0), state="closed", glass_suspect=False, now_unix=1000.0)
+            # After >180 s staleness, non-glass door decays eff_prev_conf to 0.30 -> fresh far open (0.35) can re-open it
+            d_recheck = store.upsert_landmark(
+                "door", (4.0, 0.0), (0.0, 0.0), state="open", now_unix=1000.0 + DOOR_STATE_STALE_SEC + 10.0
+            )
+            self.assertEqual(d_recheck["state"], "open")
+
+    def test_symmetric_open_to_closed_confidence_and_handle_rule(self) -> None:
+        from vlm.semantic_map import SemanticMapStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SemanticMapStore(semantic_yaml_path=Path(tmp) / "sem.yaml", min_confirm_observations=1)
+            # Confirmed open at close range (0.8 m -> conf=1.0)
+            store.upsert_landmark("door", (4.0, 0.0), (3.2, 0.0), state="open", now_unix=1000.0)
+            # Single far (4.0 m -> conf=0.35) closed read MUST NOT flip immediately
+            d_far = store.upsert_landmark("door", (4.0, 0.0), (0.0, 0.0), state="closed", now_unix=1005.0)
+            self.assertEqual(d_far["state"], "open")
+            self.assertTrue(d_far.get("state_flip_pending"))
+            # Immediate flip when cpu_joined_handle_pair_rule fires (even at close range!)
+            d_handle = store.upsert_landmark(
+                "door", (4.0, 0.0), (3.0, 0.0), state="closed",
+                door_state_source="cpu_joined_handle_pair_rule", now_unix=1010.0,
+            )
+            self.assertEqual(d_handle["state"], "closed")
+            self.assertEqual(d_handle["state_change"], "open->closed")
+            # Immediate flip for explicit glass_door(closed) as well
+            store.upsert_landmark("glass_door", (8.0, 0.0), (7.2, 0.0), state="open", now_unix=1000.0)
+            g_closed = store.upsert_landmark("glass_door", (8.0, 0.0), (7.0, 0.0), state="closed", now_unix=1005.0)
+            self.assertEqual(g_closed["state"], "closed")
 
 
 if __name__ == "__main__":

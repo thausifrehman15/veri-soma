@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-12 (16:23) — Fix Half-Corridor Premature `LOOP_RETURN` (`0.18 m` Frontier Clearance, Active-Advance Reset & `--loop-return-dist 18.0 m`)
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Go2 walked `10.3 m` (half the corridor) in `+00:43 s` and turned around (`LOOP_RETURN`) while `front=2.81 m, floor=40%` showed the corridor continuing ahead. | 1) `0.28 m` double-sided dilation on `0.05 m` maps shrank `~0.9 m` corridor-end frontiers below `0.50 m` (`frontier=none`).<br>2) `_no_frontier_since_mono` kept ticking while Go2 was actively advancing via `LONG_LIDAR_EXPLORE`/`VLM_CORRIDOR_CRUISE`.<br>3) Default `--loop-return-dist=10.0 m` fired at half the corridor and repeated its log at `1 Hz`. | 1) Decoupled frontier boundary extraction clearance (`0.18 m`) from Dijkstra routing (`0.28 m`) in `find_best_frontier_bearing()`.<br>2) Reset `_no_frontier_since_mono` while reach grows (`+0.25 m` within `10 s`) or during `VLM_CORRIDOR_CRUISE`/`LONG_LIDAR_EXPLORE`.<br>3) Raised default `--loop-return-dist` to `18.0 m` and guarded single-shot `LOOP_RETURN` logging in [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py). Added `test_acc_16_narrow_090m_corridor_on_005m_map_keeps_frontier` in [tests/test_go2_vlm_imu.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_vlm_imu.py). |
+
+### Verification
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **192/192 OK** (`13.399 s`, `0` failures, `0` skipped).
+
+---
+
 ## 2026-12-12 (16:20) — Fix `NameError: start_xy` in `_frontier_tick()` & Cap Coarse Dijkstra Step at `0.20 m`
 
 ### Bugs Found & Root Causes

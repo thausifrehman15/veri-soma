@@ -1793,8 +1793,10 @@ def find_best_frontier_bearing(
     if not np.any(frontier):
         return None
 
-    # Inflate obstacles by robot radius (0.28m) for safe corridor/room frontier points
-    pad = max(1, int(round(obstacle_clearance_m / resolution)))
+    # Extract frontier boundary cells with 0.18m wall clearance (preserving 0.8-1.0m corridor ends on 0.05m maps)
+    # while Dijkstra routing keeps full obstacle_clearance_m (0.28m) inflation.
+    f_clear = min(float(obstacle_clearance_m), 0.18)
+    pad = max(1, int(round(f_clear / resolution)))
     if np.any(occ):
         padded = np.pad(occ.astype(np.int32), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
         cs = np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0).cumsum(axis=0).cumsum(axis=1)
@@ -2623,7 +2625,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--backup-dist", type=float, default=0.46, help="Emergency front LiDAR backup threshold (m, base_link = 0.10m ahead of LiDAR dome; chin box guards 0.50m).")
     p.add_argument("--min-turn-sec", type=float, default=1.15, help="Minimum committed turn duration to eliminate chatter.")
     p.add_argument("--uturn-sec", type=float, default=2.30, help="Minimum committed U-turn duration at corridor dead-end.")
-    p.add_argument("--loop-return-dist", type=float, default=10.0, help="Min reach (m) before allowing final loop-return home.")
+    p.add_argument("--loop-return-dist", type=float, default=18.0, help="Min reach (m) before allowing final loop-return home.")
     p.add_argument("--max-duration-sec", type=float, default=600.0, help="Total mapping budget (s); last 20%% reserved for loop closure.")
     p.add_argument("--explore-strategy", choices=("legacy", "two_phase"), default="legacy", help="Exploration strategy: 'legacy' (immediate doorway entry, default) or 'two_phase' (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN).")
     p.add_argument("--door-classify-only", action="store_true", help="Phase B.1 staging mode: detect & classify door candidates via LiDAR+VLM without crossing them.")
@@ -2683,6 +2685,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
             self._start_xy: Optional[Tuple[float, float]] = None
             self._max_dist_from_start: float = 0.0
+            self._last_reach_progress_mono: float = time.monotonic()
             self._visited_bins: Set[Tuple[int, int]] = set()
             self._visit_counts: Dict[Tuple[int, int], int] = {}
             self._visited_targets: List[Dict[str, Any]] = []  # Visited coverage waypoints T1, T2, ... (2.5m spacing)
@@ -3041,6 +3044,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     self._start_xy = (rx, ry)
                 d_start = math.hypot(rx - self._start_xy[0], ry - self._start_xy[1])
                 if d_start > self._max_dist_from_start:
+                    if (d_start - self._max_dist_from_start) >= 0.25:
+                        self._last_reach_progress_mono = now_mono
+                        self._no_frontier_since_mono = None
                     self._max_dist_from_start = d_start
                 self._visited_bins.add((int(math.floor(rx)), int(math.floor(ry))))
                 vbin = (int(math.floor(rx)), int(math.floor(ry)))
@@ -3352,14 +3358,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     if res is None or wp_res is None:
                         self._frontier_bearing = None
                         self._frontier_xy = None
-                        if self._no_frontier_since_mono is None:
+                        actively_advancing = (
+                            (now_mono - self._last_reach_progress_mono) < 10.0
+                            or self._last_logged_reason in ("VLM_CORRIDOR_CRUISE", "LONG_LIDAR_EXPLORE")
+                        )
+                        if actively_advancing:
+                            self._no_frontier_since_mono = None
+                        elif self._no_frontier_since_mono is None:
                             self._no_frontier_since_mono = now_mono
                             self._log_explorer_event({"event_type": "NO_FRONTIER", "reason": "NO_FRONTIER", "reach_m": round(self._max_dist_from_start, 2)})
                         if (
                             self._explore_strategy != "two_phase"
+                            and not self._loop_return_active
                             and not self._loop_closed
                             and self._active_open_door is None
                             and self._max_dist_from_start >= args.loop_return_dist
+                            and self._no_frontier_since_mono is not None
                             and (now_mono - self._no_frontier_since_mono) >= 10.0
                         ):
                             self._loop_return_active = True

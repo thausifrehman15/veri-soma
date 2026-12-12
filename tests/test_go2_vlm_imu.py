@@ -2516,6 +2516,25 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(dec, "HOLD_RELOCALIZE")
         self.assertEqual(reason, "low_scan_to_map_consistency")
 
+    def test_acc_16_narrow_090m_corridor_on_005m_map_keeps_frontier(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import build_arg_parser, find_best_frontier_bearing
+
+        # Verify default --loop-return-dist is 18.0m (full corridor, not half-corridor 10.0m)
+        args = build_arg_parser().parse_args([])
+        self.assertGreaterEqual(args.loop_return_dist, 18.0)
+
+        # 0.90m wide corridor on 0.05m map (18 cells wide, 160x80 = 8m x 4m):
+        # 0.18m frontier extraction clearance keeps >=0.50m frontier span instead of pinching it to None!
+        w, h, res = 160, 80, 0.05
+        grid = np.full((h, w), -1, dtype=np.int16)
+        grid[31:49, 10:110] = 0    # 0.90m wide free corridor (y in [-0.45, +0.45])
+        grid[30, 10:110] = 100     # bottom wall
+        grid[49, 10:110] = 100     # top wall
+        grid[30:50, 9] = 100       # back wall behind robot
+        pick = find_best_frontier_bearing(grid.ravel().tolist(), w, h, res, (-1.0, -2.0), (0.0, 0.0, 0.0))
+        self.assertIsNotNone(pick)
+        self.assertGreater(pick[0], 3.5)
+
 
 if __name__ == "__main__":
     unittest.main()

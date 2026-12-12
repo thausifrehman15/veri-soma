@@ -2646,7 +2646,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     class Go2VLMExplorerNode(Node):
         def __init__(self) -> None:
             super().__init__("go2_vlm_explorer")
-            self._lock = threading.Lock()
+            self._lock = threading.RLock()
             self.tf_buffer = Buffer()
             self.tf_listener = TransformListener(self.tf_buffer, self)
 
@@ -3154,9 +3154,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 blocked_door_xys = list(self._entered_door_xys) + [xy for xy, _ in self._skipped_doors]
 
                 # Continuous 2D horizontal-slab LiDAR opening detector during SWEEP / navigation
-                with self._lock:
-                    raw_scan_snap = self._raw_scan
-                    act_vx_s, act_vyaw_s = self._actual_vel
+                raw_scan_snap = self._raw_scan
+                act_vx_s, act_vyaw_s = self._actual_vel
                 if raw_scan_snap is not None:
                     r_list_s, amin_s, ainc_s, rmin_s, rmax_s = raw_scan_snap
                     new_openings = self._opening_tracker.process_scan(

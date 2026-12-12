@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-12 (16:04) — Fix Nested `threading.Lock` Deadlock in `_frontier_tick()`
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| `go2_vlm_explorer` froze immediately after stamping `T1` (`AWAIT_VLM`, robot did not move). | Line 3157 acquired `with self._lock:` inside the outer `with self._lock:` block of `_frontier_tick()` while `self._lock` was a non-reentrant `threading.Lock()`, deadlocking the node on the first frontier tick. | Removed the nested `with self._lock:` at line 3157 and switched `self._lock` in `Go2VLMExplorerNode` to `threading.RLock()` in [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py). |
+
+### Verification
+- `python3 -m py_compile ros2_rviz/go2_vlm_explorer.py`: **PASS**.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_go2_vlm_imu.py'`: **56/56 OK**.
+
+---
+
 ## 2026-12-12 (15:58) — Phase A & Phase B: Inflated-Grid Dijkstra Frontier Utility, Reversible Virtual Walls, `LidarOpeningTracker`, 2-View `DOOR_VERIFY` & `ExcursionLeash`
 
 ### Changes Made

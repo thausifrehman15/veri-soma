@@ -2535,6 +2535,33 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertIsNotNone(pick)
         self.assertGreater(pick[0], 3.5)
 
+    def test_acc_17_lidar_opening_with_missing_map_queues_and_stages_for_verify(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            DeferredDoorQueue,
+            STAGING_DIST_SOLID_M,
+            has_missing_map_beyond_door,
+        )
+
+        # 80x80 grid (0.1m res): free corridor on -X side (x < 0), wall at x=0 with 0.9m doorway at y=0,
+        # and missing (-1) room space on +X side (x > +0.2m) -> unk_beyond >= 0.25!
+        w, h, res = 80, 80, 0.1
+        grid = np.full((h, w), -1, dtype=np.int16)
+        grid[:, 0:39] = 0        # Mapped corridor on -X side
+        grid[0:35, 39:41] = 100  # Wall below doorway
+        grid[45:80, 39:41] = 100 # Wall above doorway
+        grid[35:45, 39:41] = 0   # Open doorway at (0.0, 0.0)
+
+        unk_pos_x = has_missing_map_beyond_door(grid.ravel().tolist(), w, h, res, (-4.0, -4.0), (0.0, 0.0), 0.0)
+        unk_neg_x = has_missing_map_beyond_door(grid.ravel().tolist(), w, h, res, (-4.0, -4.0), (0.0, 0.0), math.pi)
+        self.assertGreaterEqual(unk_pos_x, 0.90)  # Missing map into +X room!
+        self.assertEqual(unk_neg_x, 0.0)          # Already-mapped -X corridor!
+
+        q = DeferredDoorQueue()
+        app_xy = (-STAGING_DIST_SOLID_M, 0.0)
+        entry, ev = q.enqueue((0.0, 0.0), (1.55, 0.0), app_xy, 0.0, needs_vlm_verify=True)
+        self.assertIsNotNone(ev)
+        self.assertTrue(entry["needs_vlm_verify"])
+
 
 if __name__ == "__main__":
     unittest.main()

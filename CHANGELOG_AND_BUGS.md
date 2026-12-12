@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-12 (16:38) — Wire LiDAR `DOOR_CANDIDATE`s with Missing Map (`-1`) Into `GAP_EXPLOIT` Staging & VLM Verification
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Latest 304.9 s run walked `18.16 m` down the corridor and closed the loop cleanly (`DONE`), finding **12** LiDAR `DOOR_CANDIDATE`s (`width = 0.66–1.35 m`), yet `VLM confirmed doors = 0` and Go2 never entered any side door. | Go2's single front camera (`95°` HFOV) never turned sideways to see side doorways during corridor sweep, and `DoorJobManager` (`DOOR_CANDIDATE`s) only logged events instead of feeding `GAP_EXPLOIT` when missing `-1` room space existed behind the opening. | Added `has_missing_map_beyond_door()` in [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py) to enqueue LiDAR-detected `DOOR_CANDIDATE`s with `>= 25%` unknown (`-1`) map beyond the opening into `DeferredDoorQueue` (`needs_vlm_verify=True`), and wired `_control_tick()` to stage at `0.90 m`, turn to face the door, run VLM verification (`__EXPLORE_SCAN__`), and cross only if open and clear. Added `test_acc_17_lidar_opening_with_missing_map_queues_and_stages_for_verify` in [tests/test_go2_vlm_imu.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_vlm_imu.py). |
+
+### Verification
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **193/193 OK** (`11.670 s`, `0` failures, `0` skipped).
+
+---
+
 ## 2026-12-12 (16:23) — Fix Half-Corridor Premature `LOOP_RETURN` (`0.18 m` Frontier Clearance, Active-Advance Reset & `--loop-return-dist 18.0 m`)
 
 ### Bugs Found & Root Causes

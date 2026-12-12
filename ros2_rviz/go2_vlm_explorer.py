@@ -532,6 +532,36 @@ def compute_dijkstra_cost_fields(
     return total_cost, bfs_dist, revisit_cost, eff_res, ox, oy
 
 
+def has_missing_map_beyond_door(
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    door_xy: Tuple[float, float],
+    normal_yaw: float,
+    *,
+    check_dist_m: float = 1.5,
+    box_radius_m: float = 1.2,
+) -> float:
+    """Return fraction [0.0, 1.0] of unknown (-1) map cells beyond a candidate opening along normal_yaw."""
+    if width < 4 or height < 4 or resolution <= 0.0 or len(grid_data) < width * height:
+        return 0.0
+    grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+    px = float(door_xy[0]) + float(check_dist_m) * math.cos(float(normal_yaw))
+    py = float(door_xy[1]) + float(check_dist_m) * math.sin(float(normal_yaw))
+    cx = int(math.floor((px - ox) / resolution))
+    cy = int(math.floor((py - oy) / resolution))
+    cr = max(1, int(round(float(box_radius_m) / resolution)))
+    y0, y1 = max(0, cy - cr), min(height, cy + cr + 1)
+    x0, x1 = max(0, cx - cr), min(width, cx + cr + 1)
+    if y1 <= y0 or x1 <= x0:
+        return 0.0
+    patch = grid[y0:y1, x0:x1]
+    return round(float(np.mean(patch == -1)), 4) if patch.size else 0.0
+
+
 def compute_scan_to_map_consistency(
     ranges: Sequence[float],
     angle_min: float,
@@ -1045,6 +1075,7 @@ class DeferredDoorQueue:
         dist_m: float = 3.0,
         reachable_at_queue: bool = True,
         reopened_now: bool = False,
+        needs_vlm_verify: bool = False,
     ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
         """Insert or merge a confirmed open doorway. Returns (entry_or_None, lifecycle_event_or_None)."""
         dxy = (float(door_xy[0]), float(door_xy[1]))
@@ -1107,6 +1138,8 @@ class DeferredDoorQueue:
             "status": "queued",
             "fail_reason": "",
             "source": "deferred_queue",
+            "needs_vlm_verify": bool(needs_vlm_verify),
+            "verify_views": 0,
         }
         self._next_qid += 1
         self._entries.append(entry)
@@ -2942,6 +2975,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         f"reachable={reachable} (total_queued={self._deferred_doors.pending_count()})"
                     )
 
+            # Also enqueue LiDAR-detected wall openings that point into missing (-1) map space!
+            if m is not None:
+                m_ori = (float(m.info.origin.position.x), float(m.info.origin.position.y))
+                for job in self._door_jobs.jobs:
+                    if job.get("virtual_wall_active") or job.get("status") not in ("unexplored", "ready"):
+                        continue
+                    d_xy = tuple(job["center_xy"])
+                    nyaw = float(job["normal_yaw"])
+                    unk_beyond = has_missing_map_beyond_door(
+                        m.data, int(m.info.width), int(m.info.height), float(m.info.resolution), m_ori, d_xy, nyaw
+                    )
+                    if unk_beyond < 0.25:
+                        continue
+                    app_xy = (d_xy[0] - STAGING_DIST_SOLID_M * math.cos(nyaw), d_xy[1] - STAGING_DIST_SOLID_M * math.sin(nyaw))
+                    tgt_xy = (d_xy[0] + 1.55 * math.cos(nyaw), d_xy[1] + 1.55 * math.sin(nyaw))
+                    bfs_len = compute_grid_bfs_path_length(
+                        m.data, int(m.info.width), int(m.info.height), float(m.info.resolution), m_ori, (rx, ry), app_xy
+                    )
+                    if bfs_len is None:
+                        continue
+                    entry, ev = self._deferred_doors.enqueue(
+                        d_xy, tgt_xy, app_xy, nyaw,
+                        door_width_m=float(job.get("width_m", 0.90)),
+                        dist_m=math.hypot(d_xy[0] - rx, d_xy[1] - ry),
+                        reachable_at_queue=True,
+                        needs_vlm_verify=True,
+                    )
+                    if ev is not None:
+                        self._log_explorer_event(ev)
+                        self.get_logger().info(
+                            f"[EXPLORE/DOOR] LiDAR GAP #{ev['queue_id']} (missing_map={unk_beyond:.0%}) queued at ({d_xy[0]:+.1f}, {d_xy[1]:+.1f})!"
+                        )
+
         def _on_scan(self, msg: LaserScan) -> None:
             ranges = list(msg.ranges)
             rmin = float(msg.range_min or 0.12)
@@ -3749,7 +3815,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # Compute doorway bearing (using wall-free BFS when >2.2m away so Go2 navigates around corners to the door!)
             open_door_b: Optional[float] = None
             if active_door is not None:
-                tx, ty = active_door["target_xy"]
+                if active_door.get("needs_vlm_verify"):
+                    app_xy = active_door.get("approach_xy") or active_door["door_xy"]
+                    d_to_app = math.hypot(float(app_xy[0]) - pose[0], float(app_xy[1]) - pose[1])
+                    if d_to_app > 0.65:
+                        tx, ty = float(app_xy[0]), float(app_xy[1])
+                    else:
+                        # At staging pose: face door_xy & verify with VLM before crossing!
+                        d_xy = active_door["door_xy"]
+                        face_err = _wrap_pi(math.atan2(float(d_xy[1]) - pose[1], float(d_xy[0]) - pose[0]) - pose[2])
+                        if abs(face_err) > 0.25:
+                            self._publish_twist(0.0, math.copysign(0.55, face_err))
+                            return
+                        if vlm_g["closed_door_ahead"] or vlm_g.get("glass_door_ahead") or vlm_g["hazard_stop"]:
+                            if active_door.get("queue_id") is not None:
+                                ev = self._deferred_doors.mark_failed(int(active_door["queue_id"]), "reclassified_closed")
+                                if ev is not None:
+                                    self._log_explorer_event(ev)
+                            with self._lock:
+                                self._entered_door_xys.append(d_xy)
+                                self._active_open_door = None
+                            self._publish_twist(0.0, 0.0)
+                            return
+                        if self._state != "AWAIT_VLM" and active_door.get("verify_views", 0) < 1:
+                            with self._lock:
+                                if self._active_open_door is not None:
+                                    self._active_open_door["verify_views"] = 1
+                            self._request_vlm_scan(now_mono)
+                            self._publish_twist(0.0, 0.0)
+                            return
+                        if self._state != "AWAIT_VLM":
+                            with self._lock:
+                                if self._active_open_door is not None:
+                                    self._active_open_door["needs_vlm_verify"] = False
+                            active_door["needs_vlm_verify"] = False
+                        tx, ty = active_door["target_xy"]
+                else:
+                    tx, ty = active_door["target_xy"]
                 if math.hypot(tx - pose[0], ty - pose[1]) > 2.2:
                     with self._lock:
                         m_door = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg

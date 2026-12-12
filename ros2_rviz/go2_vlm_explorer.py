@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+import heapq
 import json
 import math
 from pathlib import Path
@@ -86,6 +87,32 @@ LOOP_RETURN_BUFFER_SEC = 18.0
 MAX_DOOR_RETRIES_COUNT = 2
 DOOR_DEDUP_RADIUS_M = 1.40
 DOOR_DEDUP_NORMAL_DEG = 45.0
+
+# Phase-A: Inflated-grid Dijkstra frontier utility, hysteresis & blacklist ladder
+GO2_INFLATE_RADIUS_M = 0.28
+FRONTIER_MIN_CLUSTER_LEN_M = 0.50
+FRONTIER_MIN_UNK_FRAC = 0.12
+FRONTIER_HYSTERESIS_RATIO = 1.30
+FRONTIER_BLACKLIST_DURATIONS_SEC = (30.0, 90.0)
+FRONTIER_BLACKLIST_MAX_SEC = 300.0
+VISIT_COST_K = 0.45
+VISITED_BIN_CORRIDOR_SUPPRESS_COUNT = 4
+
+# Phase-B: LiDAR opening detector, 2-view verification gate, scan-to-map health & excursion leash
+OPENING_MIN_WIDTH_M = 0.60
+OPENING_MAX_WIDTH_M = 1.50
+OPENING_WALL_LINE_TOL_M = 0.35
+OPENING_CONSEC_SCANS = 4
+OPENING_MERGE_RADIUS_M = 0.80
+DOOR_VERIFY_MIN_SCAN_CONSISTENCY = 0.55
+DOOR_VERIFY_FINAL_SPEED_MPS = 0.18
+DOOR_VERIFY_MAX_FAILURES = 3
+EXCURSION_MAX_PATH_M = 20.0
+EXCURSION_MAX_SEC = 150.0
+EXCURSION_MIN_BATTERY_SOC_PCT = 20.0
+EXCURSION_MAX_RECOVERIES = 2
+STAGING_DIST_SOLID_M = 0.90
+STAGING_DIST_GLASS_M = 1.20
 
 
 def estimate_door_normal_yaw(
@@ -299,6 +326,563 @@ class FurnitureGuardState:
             self._blocked_streak = 0
             self.active = False
         return self.active
+
+
+def _patch_occ_fraction(
+    grid: Optional[np.ndarray],
+    width: int,
+    height: int,
+    res: float,
+    origin_xy: Tuple[float, float],
+    xy: Tuple[float, float],
+    radius_m: float = 2.0,
+) -> float:
+    if grid is None or width <= 0 or height <= 0 or res <= 0.0:
+        return 0.0
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+    cx = int(math.floor((float(xy[0]) - ox) / res))
+    cy = int(math.floor((float(xy[1]) - oy) / res))
+    cr = max(1, int(round(radius_m / res)))
+    y0, y1 = max(0, cy - cr), min(height, cy + cr + 1)
+    x0, x1 = max(0, cx - cr), min(width, cx + cr + 1)
+    if y1 <= y0 or x1 <= x0:
+        return 0.0
+    patch = grid[y0:y1, x0:x1]
+    return float(np.mean(patch >= 50)) if patch.size else 0.0
+
+
+class FrontierBlacklist:
+    """Escalating frontier failure blacklist: 1st fail 30s, 2nd 90s, 3rd until map changes (capped at 300s)."""
+
+    def __init__(
+        self,
+        *,
+        radius_m: float = 2.4,
+        durations_sec: Tuple[float, float] = FRONTIER_BLACKLIST_DURATIONS_SEC,
+        max_cap_sec: float = FRONTIER_BLACKLIST_MAX_SEC,
+        map_change_delta: float = 0.15,
+    ) -> None:
+        self.radius_m = float(radius_m)
+        self.durations_sec = durations_sec
+        self.max_cap_sec = float(max_cap_sec)
+        self.map_change_delta = float(map_change_delta)
+        self.entries: List[Dict[str, Any]] = []
+
+    def record_failure(self, xy: Tuple[float, float], now_mono: float, patch_occ_frac: float = 0.0) -> int:
+        px, py = float(xy[0]), float(xy[1])
+        for e in self.entries:
+            if math.hypot(px - e["xy"][0], py - e["xy"][1]) <= self.radius_m:
+                e["fail_count"] += 1
+                fc = e["fail_count"]
+                if fc == 1:
+                    e["until_mono"] = float(now_mono) + float(self.durations_sec[0])
+                elif fc == 2:
+                    e["until_mono"] = float(now_mono) + float(self.durations_sec[1])
+                else:
+                    e["until_mono"] = float(now_mono) + self.max_cap_sec
+                    e["until_map_change"] = True
+                e["saved_occ_frac"] = float(patch_occ_frac)
+                e["created_mono"] = float(now_mono)
+                return fc
+        self.entries.append(
+            {
+                "xy": (px, py),
+                "fail_count": 1,
+                "until_mono": float(now_mono) + float(self.durations_sec[0]),
+                "until_map_change": False,
+                "saved_occ_frac": float(patch_occ_frac),
+                "created_mono": float(now_mono),
+            }
+        )
+        return 1
+
+    def prune(
+        self,
+        now_mono: float,
+        grid: Optional[np.ndarray] = None,
+        width: int = 0,
+        height: int = 0,
+        res: float = 0.05,
+        origin_xy: Tuple[float, float] = (0.0, 0.0),
+    ) -> None:
+        kept: List[Dict[str, Any]] = []
+        for e in self.entries:
+            if float(now_mono) >= float(e["until_mono"]):
+                continue
+            if e.get("until_map_change") and grid is not None:
+                cur_occ = _patch_occ_fraction(grid, width, height, res, origin_xy, e["xy"])
+                if abs(cur_occ - float(e.get("saved_occ_frac", 0.0))) >= self.map_change_delta:
+                    continue
+            kept.append(e)
+        self.entries = kept
+
+    def is_blocked(self, xy: Tuple[float, float], now_mono: float) -> bool:
+        px, py = float(xy[0]), float(xy[1])
+        for e in self.entries:
+            if float(now_mono) < float(e["until_mono"]) and math.hypot(px - e["xy"][0], py - e["xy"][1]) <= self.radius_m:
+                return True
+        return False
+
+
+def compute_dijkstra_cost_fields(
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    start_xy: Tuple[float, float],
+    *,
+    visited_bins: Optional[Any] = None,
+    bin_size_m: float = 1.0,
+    visit_cost_k: float = VISIT_COST_K,
+    obstacle_clearance_m: float = GO2_INFLATE_RADIUS_M,
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float]]:
+    """Single-source cost-weighted Dijkstra on the robot-inflated occupancy grid.
+
+    Step cost = step_len_m * (1.0 + visit_cost_k * cell_visit_count), so paths genuinely prefer
+    clean unvisited corridors over heavily revisited hallways. Auto-downsamples to <=12k cells.
+    Returns (total_cost, bfs_dist_m, revisit_cost, eff_res, ox, oy) with inf for unreachable cells.
+    """
+    if width < 4 or height < 4 or resolution <= 0.0 or len(grid_data) < width * height:
+        return None
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+    sc = int(math.floor((float(start_xy[0]) - ox) / resolution))
+    sr = int(math.floor((float(start_xy[1]) - oy) / resolution))
+    if not (0 <= sc < width and 0 <= sr < height):
+        return None
+
+    total_cells = width * height
+    step = max(1, int(math.ceil(math.sqrt(float(total_cells) / 3600.0))))
+
+    grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
+    if step > 1:
+        hc, wc = height // step, width // step
+        if hc < 3 or wc < 3:
+            return None
+        sub = grid[: hc * step, : wc * step].reshape(hc, step, wc, step)
+        occ = np.any(sub >= 50, axis=(1, 3))
+        traversable = (~occ) & np.any(sub == 0, axis=(1, 3))
+        eff_res = resolution * step
+        sc, sr = min(wc - 1, sc // step), min(hc - 1, sr // step)
+    else:
+        hc, wc = height, width
+        occ = grid >= 50
+        traversable = grid == 0
+        eff_res = resolution
+
+    pad = max(1, int(round(obstacle_clearance_m / eff_res)))
+    if np.any(occ):
+        padded = np.pad(occ.astype(np.int32), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
+        cs = np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0).cumsum(axis=0).cumsum(axis=1)
+        win = 2 * pad + 1
+        occ_near = (cs[win:, win:] - cs[:-win, win:] - cs[win:, :-win] + cs[:-win, :-win]) > 0
+        safe_trav = traversable & (~occ_near)
+    else:
+        safe_trav = traversable
+
+    safe_trav[max(0, sr - 1) : min(hc, sr + 2), max(0, sc - 1) : min(wc, sc + 2)] = True
+
+    cell_visit_mult = np.ones((hc, wc), dtype=np.float64)
+    if visited_bins and visit_cost_k > 0.0:
+        is_dict = isinstance(visited_bins, dict)
+        for r in range(hc):
+            wy = oy + (r + 0.5) * eff_res
+            by = int(math.floor(wy / bin_size_m))
+            for c in range(wc):
+                wx = ox + (c + 0.5) * eff_res
+                bx = int(math.floor(wx / bin_size_m))
+                vc = float(visited_bins.get((bx, by), 0)) if is_dict else (1.0 if (bx, by) in visited_bins else 0.0)
+                if vc > 0.0:
+                    cell_visit_mult[r, c] = 1.0 + float(visit_cost_k) * min(vc, 25.0)
+
+    total_cost = np.full((hc, wc), np.inf, dtype=np.float64)
+    bfs_dist = np.full((hc, wc), np.inf, dtype=np.float64)
+    revisit_cost = np.full((hc, wc), np.inf, dtype=np.float64)
+    total_cost[sr, sc] = 0.0
+    bfs_dist[sr, sc] = 0.0
+    revisit_cost[sr, sc] = 0.0
+
+    pq: List[Tuple[float, int, int]] = [(0.0, sr, sc)]
+    diag_res = eff_res * math.SQRT2 if hasattr(math, "SQRT2") else eff_res * 1.41421356237
+    nbrs = (
+        (-1, 0, eff_res), (1, 0, eff_res), (0, -1, eff_res), (0, 1, eff_res),
+        (-1, -1, diag_res), (-1, 1, diag_res), (1, -1, diag_res), (1, 1, diag_res),
+    )
+    while pq:
+        cur_c, r, c = heapq.heappop(pq)
+        if cur_c > total_cost[r, c]:
+            continue
+        cur_d = bfs_dist[r, c]
+        cur_rev = revisit_cost[r, c]
+        for dr, dc, step_m in nbrs:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < hc and 0 <= nc < wc and safe_trav[nr, nc]:
+                mult = cell_visit_mult[nr, nc]
+                nd = cur_d + step_m
+                nrev = cur_rev + step_m * (mult - 1.0)
+                nc_tot = cur_c + step_m * mult
+                if nc_tot < total_cost[nr, nc]:
+                    total_cost[nr, nc] = nc_tot
+                    bfs_dist[nr, nc] = nd
+                    revisit_cost[nr, nc] = nrev
+                    heapq.heappush(pq, (nc_tot, nr, nc))
+
+    return total_cost, bfs_dist, revisit_cost, eff_res, ox, oy
+
+
+def compute_scan_to_map_consistency(
+    ranges: Sequence[float],
+    angle_min: float,
+    angle_inc: float,
+    pose_xy_yaw: Tuple[float, float, float],
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    *,
+    range_min: float = 0.12,
+    range_max: float = 12.0,
+) -> float:
+    """Fraction of valid live /scan endpoints landing on occupied (>=50) or 1-cell-adjacent /map cells."""
+    if not ranges or width < 3 or height < 3 or resolution <= 0.0 or len(grid_data) < width * height:
+        return 0.0
+    arr = np.asarray(ranges, dtype=np.float64)
+    angles = angle_min + np.arange(len(arr), dtype=np.float64) * angle_inc
+    valid = np.isfinite(arr) & (arr >= range_min) & (arr <= range_max)
+    if not np.any(valid):
+        return 0.0
+
+    rx, ry, ryaw = float(pose_xy_yaw[0]), float(pose_xy_yaw[1]), float(pose_xy_yaw[2])
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+    grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
+    occ = grid >= 50
+
+    world_a = ryaw + angles[valid]
+    ex = rx + arr[valid] * np.cos(world_a)
+    ey = ry + arr[valid] * np.sin(world_a)
+    cols = np.floor((ex - ox) / resolution).astype(np.int64)
+    rows = np.floor((ey - oy) / resolution).astype(np.int64)
+
+    hits = 0
+    total = 0
+    for r, c in zip(rows.tolist(), cols.tolist()):
+        if not (0 <= r < height and 0 <= c < width):
+            continue
+        total += 1
+        r0, r1 = max(0, r - 1), min(height, r + 2)
+        c0, c1 = max(0, c - 1), min(width, c + 2)
+        if np.any(occ[r0:r1, c0:c1]):
+            hits += 1
+    return round(hits / float(total), 4) if total > 0 else 0.0
+
+
+class LidarOpeningTracker:
+    """Continuous 2D horizontal-slab LiDAR opening detector (0.6-1.5m co-linear wall gaps)."""
+
+    def __init__(
+        self,
+        *,
+        min_width_m: float = OPENING_MIN_WIDTH_M,
+        max_width_m: float = OPENING_MAX_WIDTH_M,
+        wall_line_tol_m: float = OPENING_WALL_LINE_TOL_M,
+        consec_scans: int = OPENING_CONSEC_SCANS,
+        merge_radius_m: float = OPENING_MERGE_RADIUS_M,
+    ) -> None:
+        self.min_width_m = float(min_width_m)
+        self.max_width_m = float(max_width_m)
+        self.wall_line_tol_m = float(wall_line_tol_m)
+        self.consec_scans = max(1, int(consec_scans))
+        self.merge_radius_m = float(merge_radius_m)
+        self.candidates: List[Dict[str, Any]] = []
+
+    def process_scan(
+        self,
+        ranges: Sequence[float],
+        angle_min: float,
+        angle_inc: float,
+        pose_xy_yaw: Tuple[float, float, float],
+        *,
+        vx: float = 0.0,
+        vyaw: float = 0.0,
+        range_min: float = 0.12,
+        range_max: float = 12.0,
+        allow_turning: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Detect co-linear 0.6-1.5m wall openings; returns newly confirmed candidates."""
+        if not ranges or abs(vx) > 0.50 or (not allow_turning and abs(vyaw) > 0.35):
+            return []
+        arr = np.asarray(ranges, dtype=np.float64)
+        n = len(arr)
+        if n < 16:
+            return []
+        angles = angle_min + np.arange(n, dtype=np.float64) * angle_inc
+        rx, ry, ryaw = float(pose_xy_yaw[0]), float(pose_xy_yaw[1]), float(pose_xy_yaw[2])
+
+        # A beam is "deep" if >= 2.8m or +inf
+        is_deep = (~np.isfinite(arr)) | (arr >= 2.8) | (arr > range_max)
+        seen_now: List[Dict[str, Any]] = []
+        i = 1
+        while i < n - 1:
+            if not is_deep[i]:
+                i += 1
+                continue
+            j = i
+            while j < n - 1 and is_deep[j]:
+                j += 1
+            if i > 0 and j < n and np.isfinite(arr[i - 1]) and np.isfinite(arr[j]):
+                rL, aL = float(arr[i - 1]), float(angles[i - 1])
+                rR, aR = float(arr[j]), float(angles[j])
+                if range_min <= rL <= 6.5 and range_min <= rR <= 6.5:
+                    xL, yL = rL * math.cos(aL), rL * math.sin(aL)
+                    xR, yR = rR * math.cos(aR), rR * math.sin(aR)
+                    chord = math.hypot(xR - xL, yR - yL)
+                    # Same wall line check: jambs must not be two unrelated objects at wildly different depths!
+                    depth_diff = abs(rL - rR)
+                    if self.min_width_m <= chord <= self.max_width_m and depth_diff <= max(self.wall_line_tol_m, 0.45 * chord):
+                        cx_loc, cy_loc = 0.5 * (xL + xR), 0.5 * (yL + yR)
+                        wx = rx + cx_loc * math.cos(ryaw) - cy_loc * math.sin(ryaw)
+                        wy = ry + cx_loc * math.sin(ryaw) + cy_loc * math.cos(ryaw)
+                        # Wall normal points from robot toward doorway center
+                        nyaw = math.atan2(wy - ry, wx - rx)
+                        seen_now.append({"center_xy": (round(wx, 3), round(wy, 3)), "width_m": round(chord, 3), "normal_yaw": round(nyaw, 3)})
+            i = j + 1
+
+        newly_confirmed: List[Dict[str, Any]] = []
+        for det in seen_now:
+            wx, wy = det["center_xy"]
+            matched = None
+            for cand in self.candidates:
+                if math.hypot(wx - cand["center_xy"][0], wy - cand["center_xy"][1]) <= self.merge_radius_m:
+                    matched = cand
+                    break
+            if matched is None:
+                cand = {
+                    "center_xy": (wx, wy),
+                    "width_m": det["width_m"],
+                    "normal_yaw": det["normal_yaw"],
+                    "hits": 1,
+                    "confirmed": self.consec_scans <= 1,
+                }
+                self.candidates.append(cand)
+                if cand["confirmed"]:
+                    newly_confirmed.append(cand)
+            else:
+                matched["hits"] += 1
+                matched["width_m"] = round(0.5 * (matched["width_m"] + det["width_m"]), 3)
+                if not matched["confirmed"] and matched["hits"] >= self.consec_scans:
+                    matched["confirmed"] = True
+                    newly_confirmed.append(matched)
+        return newly_confirmed
+
+
+class DoorJobManager:
+    """Manages job-based doorways, dual-authority VLM+LiDAR fusion, virtual-wall stamp/unstamp, and 2-view verification."""
+
+    def __init__(self) -> None:
+        self.jobs: List[Dict[str, Any]] = []
+        self._next_id: int = 1
+
+    def upsert_candidate(
+        self,
+        center_xy: Tuple[float, float],
+        normal_yaw: float,
+        width_m: float,
+        *,
+        source: str = "lidar_opening",
+    ) -> Tuple[Dict[str, Any], bool]:
+        cx, cy = float(center_xy[0]), float(center_xy[1])
+        for j in self.jobs:
+            if math.hypot(cx - j["center_xy"][0], cy - j["center_xy"][1]) <= OPENING_MERGE_RADIUS_M:
+                j["hits"] += 1
+                j["width_m"] = round(float(width_m), 3)
+                return j, False
+        job = {
+            "job_id": self._next_id,
+            "center_xy": (cx, cy),
+            "normal_yaw": float(normal_yaw),
+            "width_m": float(width_m),
+            "hits": 1,
+            "vlm_state": "unknown",
+            "material": "unknown",
+            "glass_suspect": False,
+            "crossed_before": False,
+            "fail_count": 0,
+            "cooldown_until_mono": 0.0,
+            "status": "unexplored",
+            "virtual_wall_active": False,
+            "source": source,
+        }
+        self._next_id += 1
+        self.jobs.append(job)
+        return job, True
+
+    def apply_vlm_fusion(
+        self,
+        job_id: int,
+        *,
+        lidar_clear: bool,
+        vlm_state: str,
+        material: str = "solid",
+        erratic_returns: bool = False,
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        """Apply Section 3d fusion table and return (job, event_name)."""
+        for j in self.jobs:
+            if int(j["job_id"]) != int(job_id):
+                continue
+            st = (vlm_state or "unknown").strip().lower()
+            mat = (material or "solid").strip().lower()
+            j["vlm_state"] = st
+            j["material"] = mat
+
+            if erratic_returns and mat == "glass":
+                j["glass_suspect"] = True
+                j["status"] = "GLASS_CLOSED"
+                j["virtual_wall_active"] = True
+                return j, "GLASS_CLOSED"
+            if lidar_clear and st == "closed" and mat == "glass":
+                j["glass_suspect"] = True
+                j["status"] = "GLASS_CLOSED"
+                j["virtual_wall_active"] = True
+                return j, "GLASS_CLOSED"
+            if not lidar_clear and st == "closed":
+                j["status"] = "CLOSED_DOOR"
+                j["virtual_wall_active"] = True
+                return j, "DOOR_REJECTED"
+            if lidar_clear and st == "open":
+                j["glass_suspect"] = False
+                j["virtual_wall_active"] = False
+                j["status"] = "ready"
+                return j, "DOOR_CONFIRMED"
+            j["status"] = "retry"
+            return j, "DOOR_VERIFY_FAIL"
+        return None, ""
+
+    def try_unstamp_virtual_wall(self, job_id: int, *, fresh_vlm_open: bool, lidar_clear: bool) -> bool:
+        """Remove GLASS_CLOSED/CLOSED_DOOR virtual wall ONLY after fresh VLM open AND LiDAR clearance."""
+        for j in self.jobs:
+            if int(j["job_id"]) != int(job_id):
+                continue
+            if fresh_vlm_open and lidar_clear:
+                j["virtual_wall_active"] = False
+                j["glass_suspect"] = False
+                j["vlm_state"] = "open"
+                j["status"] = "ready"
+                return True
+            return False
+        return False
+
+    def active_virtual_walls(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "center_xy": j["center_xy"],
+                "normal_yaw": j["normal_yaw"],
+                "width_m": j["width_m"],
+                "active": True,
+            }
+            for j in self.jobs
+            if j.get("virtual_wall_active")
+        ]
+
+    @staticmethod
+    def evaluate_door_verify_gate(
+        job: Dict[str, Any],
+        views: Sequence[Dict[str, Any]],
+        *,
+        loc_healthy: bool,
+        scan_consistency: float,
+        local_lidar_clear: bool,
+        forward_room_depth_m: float,
+        wall_thickness_m: float = 0.25,
+        floor_drop: bool = False,
+        erratic_returns: bool = False,
+        vlm_available: bool = True,
+    ) -> Tuple[str, str]:
+        """Hard DOOR_VERIFY gate: 2-view requirement for first cross / glass / unknown / erratic; local LiDAR clearance."""
+        if not vlm_available:
+            return "DEFER_VLM_UNAVAILABLE", "vlm_unavailable"
+        if not loc_healthy or float(scan_consistency) < DOOR_VERIFY_MIN_SCAN_CONSISTENCY:
+            return "HOLD_RELOCALIZE", "low_scan_to_map_consistency"
+        if floor_drop:
+            return "REJECT", "floor_drop"
+        if not local_lidar_clear:
+            return "REJECT", "insufficient_local_lidar_clearance"
+        if float(forward_room_depth_m) <= float(wall_thickness_m) + 1.5:
+            return "REJECT", "insufficient_depth_beyond_door"
+
+        for v in views:
+            st = str(v.get("state", "unknown")).strip().lower()
+            mat = str(v.get("material", "solid")).strip().lower()
+            if st == "closed" or bool(v.get("hazard")) or (mat == "glass" and st != "open"):
+                return "REJECT", "vlm_closed_or_hazard"
+
+        mat_job = str(job.get("material", "unknown")).strip().lower()
+        needs_two_views = (
+            (not bool(job.get("crossed_before", False)))
+            or mat_job in ("glass", "mixed", "unknown")
+            or bool(job.get("glass_suspect", False))
+            or bool(erratic_returns)
+        )
+        req_views = 2 if needs_two_views else 1
+        open_views = [
+            v for v in views
+            if str(v.get("state", "")).strip().lower() == "open" and float(v.get("confidence", 0.0)) >= 0.80
+        ]
+        if len(open_views) < req_views:
+            if len(views) >= DOOR_VERIFY_MAX_FAILURES:
+                return "UNVERIFIABLE", "max_verify_views_exceeded"
+            return "NEED_ANOTHER_VIEW", "require_two_views"
+        return "PASS", "verified_open"
+
+
+class ExcursionLeash:
+    """Enforces room excursion budgets: path distance, time, global return margin, BMS battery SOC, and recoveries."""
+
+    def __init__(
+        self,
+        door_xy: Tuple[float, float],
+        start_mono: float,
+        *,
+        max_path_m: float = EXCURSION_MAX_PATH_M,
+        max_sec: float = EXCURSION_MAX_SEC,
+        min_battery_soc_pct: float = EXCURSION_MIN_BATTERY_SOC_PCT,
+        max_recoveries: int = EXCURSION_MAX_RECOVERIES,
+    ) -> None:
+        self.door_xy = (float(door_xy[0]), float(door_xy[1]))
+        self.start_mono = float(start_mono)
+        self.max_path_m = float(max_path_m)
+        self.max_sec = float(max_sec)
+        self.min_battery_soc_pct = float(min_battery_soc_pct)
+        self.max_recoveries = int(max_recoveries)
+        self.path_dist_m: float = 0.0
+        self.recoveries: int = 0
+        self._last_xy: Optional[Tuple[float, float]] = None
+
+    def update_pose(self, xy: Tuple[float, float]) -> None:
+        px, py = float(xy[0]), float(xy[1])
+        if self._last_xy is not None:
+            self.path_dist_m += math.hypot(px - self._last_xy[0], py - self._last_xy[1])
+        self._last_xy = (px, py)
+
+    def check_budget(
+        self,
+        now_mono: float,
+        *,
+        rem_global_sec: float,
+        est_return_sec: float,
+        battery_soc_pct: Optional[float] = None,
+    ) -> Optional[str]:
+        if self.path_dist_m >= self.max_path_m:
+            return "path_distance"
+        if (float(now_mono) - self.start_mono) >= self.max_sec:
+            return "room_time"
+        if float(rem_global_sec) <= float(est_return_sec) + 10.0:
+            return "global_return_margin"
+        if battery_soc_pct is not None and float(battery_soc_pct) <= self.min_battery_soc_pct:
+            return "battery_low"
+        if self.recoveries >= self.max_recoveries:
+            return "recovery_limit"
+        return None
 
 
 def _wrap_pi(angle: float) -> float:
@@ -1123,6 +1707,37 @@ def compute_grid_bfs_next_waypoint(
     return round(ox + (c + 0.5) * eff_res, 2), round(oy + (r + 0.5) * eff_res, 2)
 
 
+def _group_frontier_clusters(frontier_mask: np.ndarray, resolution: float) -> List[List[Tuple[int, int]]]:
+    """Group 8-connected frontier cells into connected components."""
+    h, w = frontier_mask.shape
+    ys, xs = np.nonzero(frontier_mask)
+    if len(xs) == 0:
+        return []
+    frontier_set = set(zip(ys.tolist(), xs.tolist()))
+    visited: Set[Tuple[int, int]] = set()
+    clusters: List[List[Tuple[int, int]]] = []
+    for seed in sorted(frontier_set):
+        if seed in visited:
+            continue
+        comp: List[Tuple[int, int]] = []
+        stack = [seed]
+        visited.add(seed)
+        while stack:
+            cy, cx = stack.pop()
+            comp.append((cy, cx))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    if dy == 0 and dx == 0:
+                        continue
+                    nb = (cy + dy, cx + dx)
+                    if nb in frontier_set and nb not in visited:
+                        visited.add(nb)
+                        stack.append(nb)
+        comp.sort()
+        clusters.append(comp)
+    return clusters
+
+
 def find_best_frontier_bearing(
     grid_data: Sequence[int],
     width: int,
@@ -1133,17 +1748,28 @@ def find_best_frontier_bearing(
     *,
     min_dist_m: float = 1.6,
     max_dist_m: float = 18.0,
-    obstacle_clearance_m: float = 0.30,
+    obstacle_clearance_m: float = GO2_INFLATE_RADIUS_M,
     visited_bins: Optional[Any] = None,
     visited_targets: Sequence[Tuple[float, float]] = (),
     visited_target_radius_m: float = 3.2,
     skipped_frontiers: Sequence[Tuple[float, float]] = (),
+    blacklist: Optional[FrontierBlacklist] = None,
+    now_mono: Optional[float] = None,
     bin_size_m: float = 1.0,
+    min_cluster_len_m: float = FRONTIER_MIN_CLUSTER_LEN_M,
+    visit_cost_k: float = VISIT_COST_K,
+    current_goal_xy: Optional[Tuple[float, float]] = None,
+    hysteresis_ratio: float = FRONTIER_HYSTERESIS_RATIO,
 ) -> Optional[Tuple[float, float, float]]:
-    """Find the best REACHABLE largely-uncovered frontier in /go2/fused_map (or /map).
+    """Find the best REACHABLE frontier cluster in /go2/fused_map (or /map).
 
-    Pass-1 coverage-first: hard-filters wall-blocked frontiers, strongly rewards large uncovered areas (2.2m radius)
-    and long clear-LOS sightlines, and heavily penalizes already-visited target zones so Go2 never loops in place.
+    Hard filters:
+      1. Unreachable on robot-inflated Dijkstra grid (behind walls / closed doors / virtual walls).
+      2. Connected frontier cluster length < min_cluster_len_m (0.50m).
+      3. Strictly excluded by skipped_frontiers or FrontierBlacklist (no fallback when all skipped).
+    Scoring:
+      utility = gain / (path_cost + revisit_cost + 0.5) with uncovered T1..Tk tie-break
+      and 30% hysteresis to prevent goal ping-pong.
     """
     if width < 3 or height < 3 or resolution <= 0.0 or len(grid_data) < width * height:
         return None
@@ -1165,7 +1791,7 @@ def find_best_frontier_bearing(
     if not np.any(frontier):
         return None
 
-    # shortcut: O(W*H) box dilation for obstacle clearance; Euclidean EDT if tight doorways need sub-cell precision
+    # Inflate obstacles by robot radius (0.28m) for safe corridor/room frontier points
     pad = max(1, int(round(obstacle_clearance_m / resolution)))
     if np.any(occ):
         padded = np.pad(occ.astype(np.int32), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
@@ -1174,120 +1800,122 @@ def find_best_frontier_bearing(
         occ_near = (cs[win:, win:] - cs[:-win, win:] - cs[win:, :-win] + cs[:-win, :-win]) > 0
         frontier = frontier & (~occ_near)
 
-    ys, xs = np.nonzero(frontier)
-    if len(xs) == 0:
+    clusters = _group_frontier_clusters(frontier, resolution)
+    if not clusters:
         return None
-
-    if len(xs) > 600:
-        step = max(1, len(xs) // 600)
-        xs = xs[::step]
-        ys = ys[::step]
 
     ox, oy = float(origin_xy[0]), float(origin_xy[1])
     rx, ry, ryaw = float(robot_xy_yaw[0]), float(robot_xy_yaw[1]), float(robot_xy_yaw[2])
+    t_now = float(now_mono) if now_mono is not None else time.monotonic()
 
-    wx = ox + (xs.astype(np.float64) + 0.5) * resolution
-    wy = oy + (ys.astype(np.float64) + 0.5) * resolution
-    dx = wx - rx
-    dy = wy - ry
-    dists = np.hypot(dx, dy)
-    valid = (dists >= min_dist_m) & (dists <= max_dist_m)
-    if not np.any(valid):
-        valid = (dists >= 0.9) & (dists <= max_dist_m)
-        if not np.any(valid):
-            return None
-
-    wx = wx[valid]
-    wy = wy[valid]
-    dists = dists[valid]
-    bearings = (np.arctan2(dy[valid], dx[valid]) - ryaw + math.pi) % (2.0 * math.pi) - math.pi
-
-    # Exclude frontiers that recently caused FRONTIER_WALK_TURN <-> LIDAR_AVOID_TURN ping-pong!
-    if skipped_frontiers:
-        sf_arr = np.asarray(skipped_frontiers, dtype=np.float64)
-        min_d_sf = np.min(np.hypot(wx[:, None] - sf_arr[None, :, 0], wy[:, None] - sf_arr[None, :, 1]), axis=1)
-        not_skipped = min_d_sf >= 2.4
-        if np.any(not_skipped):
-            wx, wy, dists, bearings = wx[not_skipped], wy[not_skipped], dists[not_skipped], bearings[not_skipped]
-
-    # Check line-of-sight wall crossings (3x3 thick ray so closed doors/walls never leak) AND large-area unknown gain (2.2m radius)
-    rc_x = int(math.floor((rx - ox) / resolution))
-    rc_y = int(math.floor((ry - oy) / resolution))
-    wall_pen = np.zeros(len(wx), dtype=np.float64)
-    unk_gain = np.zeros(len(wx), dtype=np.float64)
-    u_rad = max(2, int(round(1.4 / resolution)))
-    for idx in range(len(wx)):
-        tx_c = int(math.floor((wx[idx] - ox) / resolution))
-        ty_c = int(math.floor((wy[idx] - oy) / resolution))
-        steps = max(2, min(48, int(dists[idx] / max(0.10, resolution * 1.5))))
-        for s in range(2, steps):
-            frac = s / float(steps)
-            cx = int(round(rc_x + frac * (tx_c - rc_x)))
-            cy = int(round(rc_y + frac * (ty_c - rc_y)))
-            if 1 <= cx < (width - 1) and 1 <= cy < (height - 1):
-                if occ[cy, cx] or (occ[cy - 1, cx] and occ[cy + 1, cx]) or (occ[cy, cx - 1] and occ[cy, cx + 1]):
-                    wall_pen[idx] = 25.0
-                    break
-            elif 0 <= cx < width and 0 <= cy < height and occ[cy, cx]:
-                wall_pen[idx] = 25.0
-                break
-        y0, y1 = max(0, ty_c - u_rad), min(height, ty_c + u_rad + 1)
-        x0, x1 = max(0, tx_c - u_rad), min(width, tx_c + u_rad + 1)
-        if y1 > y0 and x1 > x0:
-            unk_gain[idx] = float(np.mean(unknown[y0:y1, x0:x1]))
-
-    # 3-Tier Coverage-First Selection:
-    #   Tier 1: Clear-LOS AND outside already-covered regions T1..Tk (new corridors directly ahead!)
-    #   Tier 2: Any frontier outside already-covered regions T1..Tk (new corridor just around a corner — NEVER go back early!)
-    #   Tier 3: Fallback to already-covered regions ONLY when nowhere else uncovered remains!
-    if visited_targets:
-        vt_arr = np.asarray(visited_targets, dtype=np.float64)
-        min_d_vt = np.min(np.hypot(wx[:, None] - vt_arr[None, :, 0], wy[:, None] - vt_arr[None, :, 1]), axis=1)
-        is_uncovered = min_d_vt >= visited_target_radius_m
-    else:
-        min_d_vt = np.full(len(wx), 99.0, dtype=np.float64)
-        is_uncovered = np.ones(len(wx), dtype=bool)
-
-    tier1 = (wall_pen == 0.0) & is_uncovered
-    tier2 = is_uncovered
-    tier3 = wall_pen == 0.0
-    if np.any(tier1):
-        keep = tier1
-    elif np.any(tier2):
-        keep = tier2
-    elif np.any(tier3):
-        keep = tier3
-    else:
-        keep = np.ones(len(wx), dtype=bool)
-
-    wx, wy, dists, bearings, wall_pen, unk_gain, min_d_vt = (
-        wx[keep], wy[keep], dists[keep], bearings[keep], wall_pen[keep], unk_gain[keep], min_d_vt[keep]
+    # Single-pass cost-weighted Dijkstra on the inflated grid (handles wall reachability + revisit cost!)
+    dijk = compute_dijkstra_cost_fields(
+        grid_data,
+        width,
+        height,
+        resolution,
+        origin_xy,
+        (rx, ry),
+        visited_bins=visited_bins,
+        bin_size_m=bin_size_m,
+        visit_cost_k=visit_cost_k,
+        obstacle_clearance_m=obstacle_clearance_m,
     )
+    if dijk is None:
+        return None
+    total_cost_g, bfs_dist_g, revisit_cost_g, eff_res, d_ox, d_oy = dijk
+    dh, dw = total_cost_g.shape
 
-    # Reward clear long-LiDAR sightlines into LARGE uncovered areas + forward corridor continuity
-    long_lidar_bonus = np.where(wall_pen == 0.0, -0.35 * np.minimum(dists, 12.0), 0.25 * np.abs(dists - 4.5))
-    turnaround_pen = np.where(np.abs(bearings) > math.radians(105.0), 5.0, 0.0)
-    scores = long_lidar_bonus - 2.8 * unk_gain + 1.8 * np.abs(bearings) + turnaround_pen + wall_pen
+    u_rad = max(2, int(round(1.4 / resolution)))
+    vt_arr = np.asarray(visited_targets, dtype=np.float64) if visited_targets else None
+    sf_arr = np.asarray(skipped_frontiers, dtype=np.float64) if skipped_frontiers else None
 
-    if visited_bins:
-        is_dict = isinstance(visited_bins, dict)
-        pen = np.array(
-            [
-                (5.5 * float(visited_bins.get((int(math.floor(x / bin_size_m)), int(math.floor(y / bin_size_m))), 0)))
-                if is_dict
-                else (6.0 if (int(math.floor(x / bin_size_m)), int(math.floor(y / bin_size_m))) in visited_bins else 0.0)
-                for x, y in zip(wx, wy)
-            ],
-            dtype=np.float64,
-        )
-        scores = scores + pen
+    cands: List[Dict[str, Any]] = []
+    for comp in clusters:
+        # Cluster physical length check (>= 0.50m)
+        c_ys = np.array([p[0] for p in comp], dtype=np.float64)
+        c_xs = np.array([p[1] for p in comp], dtype=np.float64)
+        span_m = max(len(comp) * resolution, math.hypot((np.max(c_xs) - np.min(c_xs) + 1.0) * resolution, (np.max(c_ys) - np.min(c_ys) + 1.0) * resolution))
+        if span_m < float(min_cluster_len_m):
+            continue
 
-    if visited_targets:
-        vt_pen = np.where(min_d_vt < visited_target_radius_m, 18.0, np.where(min_d_vt < (visited_target_radius_m + 1.5), 4.0, 0.0))
-        scores = scores + vt_pen
+        # Sample representative waypoints along large clusters (every ~1.8m) so a 10m corridor frontier
+        # does not collapse to a single midpoint near an already-visited target!
+        comp_pts_xy = [(ox + (px_c + 0.5) * resolution, oy + (py_c + 0.5) * resolution, py_c, px_c) for py_c, px_c in comp]
+        # Prefer sampling straight-ahead points first, spaced ~1.0m apart
+        comp_pts_xy.sort(key=lambda pt: abs(_wrap_pi(math.atan2(pt[1] - ry, pt[0] - rx) - ryaw)))
+        reps: List[Tuple[float, float, int, int]] = []
+        for fx_p, fy_p, py_c, px_c in comp_pts_xy:
+            if all(math.hypot(fx_p - rx0, fy_p - ry0) >= 1.0 for rx0, ry0, _, _ in reps):
+                reps.append((fx_p, fy_p, py_c, px_c))
 
-    best_i = int(np.argmin(scores))
-    return float(wx[best_i]), float(wy[best_i]), float(bearings[best_i])
+        for fx, fy, ry_c, rx_c in reps:
+            euclid_d = math.hypot(fx - rx, fy - ry)
+            if euclid_d < 0.75 or euclid_d > max_dist_m:
+                continue
+
+            # Strict blacklist / skipped check (NEVER fall back to skipped targets)
+            if sf_arr is not None and sf_arr.size:
+                if float(np.min(np.hypot(fx - sf_arr[:, 0], fy - sf_arr[:, 1]))) < 2.4:
+                    continue
+            if blacklist is not None and blacklist.is_blocked((fx, fy), t_now):
+                continue
+
+            # Look up exact inflated-grid Dijkstra reachability & path/revisit cost (check 3x3 around rep)
+            dc = int(math.floor((fx - d_ox) / eff_res))
+            dr = int(math.floor((fy - d_oy) / eff_res))
+            best_tot = math.inf
+            best_bfs = math.inf
+            best_rev = 0.0
+            for rr in range(max(0, dr - 1), min(dh, dr + 2)):
+                for cc in range(max(0, dc - 1), min(dw, dc + 2)):
+                    tc = float(total_cost_g[rr, cc])
+                    if math.isfinite(tc) and tc < best_tot:
+                        best_tot = tc
+                        best_bfs = float(bfs_dist_g[rr, cc])
+                        best_rev = float(revisit_cost_g[rr, cc])
+            if not math.isfinite(best_tot):
+                continue
+
+            # Unknown area gain around sample point
+            y0, y1 = max(0, ry_c - u_rad), min(height, ry_c + u_rad + 1)
+            x0, x1 = max(0, rx_c - u_rad), min(width, rx_c + u_rad + 1)
+            unk_frac = float(np.mean(unknown[y0:y1, x0:x1])) if (y1 > y0 and x1 > x0) else 0.0
+            bearing = _wrap_pi(math.atan2(fy - ry, fx - rx) - ryaw)
+            gain = min(span_m, 4.0) * (0.5 + 2.0 * unk_frac) * (1.0 + 0.35 * max(0.0, math.cos(bearing)))
+            utility = gain / (best_bfs + best_rev + 0.8)
+
+            is_uncovered = True
+            if vt_arr is not None and vt_arr.size:
+                min_vt = float(np.min(np.hypot(fx - vt_arr[:, 0], fy - vt_arr[:, 1])))
+                is_uncovered = min_vt >= visited_target_radius_m
+            cands.append(
+                {
+                    "xy": (fx, fy),
+                    "bearing": bearing,
+                    "utility": utility,
+                    "is_uncovered": is_uncovered,
+                    "bfs_dist": best_bfs,
+                    "revisit_cost": best_rev,
+                }
+            )
+
+    if not cands:
+        return None
+
+    # Uncovered tie-break tier (prefer uncovered regions first when available)
+    uncovered_cands = [c for c in cands if c["is_uncovered"]]
+    pool = uncovered_cands if uncovered_cands else cands
+    best = max(pool, key=lambda c: c["utility"])
+
+    # 30% hysteresis: keep current_goal_xy if still reachable & within hysteresis ratio
+    if current_goal_xy is not None:
+        cur_match = min(pool, key=lambda c: math.hypot(c["xy"][0] - current_goal_xy[0], c["xy"][1] - current_goal_xy[1]))
+        if math.hypot(cur_match["xy"][0] - current_goal_xy[0], cur_match["xy"][1] - current_goal_xy[1]) <= 1.8:
+            if best["utility"] < float(hysteresis_ratio) * cur_match["utility"]:
+                best = cur_match
+
+    return float(best["xy"][0]), float(best["xy"][1]), float(best["bearing"])
 
 
 def find_unvisited_lidar_doorways(
@@ -1993,6 +2621,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--loop-return-dist", type=float, default=10.0, help="Min reach (m) before allowing final loop-return home.")
     p.add_argument("--max-duration-sec", type=float, default=600.0, help="Total mapping budget (s); last 20%% reserved for loop closure.")
     p.add_argument("--explore-strategy", choices=("legacy", "two_phase"), default="legacy", help="Exploration strategy: 'legacy' (immediate doorway entry, default) or 'two_phase' (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN).")
+    p.add_argument("--door-classify-only", action="store_true", help="Phase B.1 staging mode: detect & classify door candidates via LiDAR+VLM without crossing them.")
     p.add_argument("--furn-block-front-m", type=float, default=FURN_BLOCK_FRONT_M, help="Front LiDAR distance (m) below which VLM furniture avoidance triggers.")
     p.add_argument("--targets-yaml", default="maps/explore_targets.yaml", help="YAML file storing visited Pass-1 exploration targets (T1, T2, ...) for 2nd-pass refinement.")
     p.add_argument("--second-pass", action="store_true", help="Revisit saved Pass-1 targets from --targets-yaml in order to refine map detail & loop closure.")
@@ -2039,6 +2668,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self._frontier_locked_mono: float = 0.0
             self._frontier_avoid_hits: int = 0
             self._skipped_frontiers: List[Tuple[Tuple[float, float], float]] = []
+            self._frontier_blacklist = FrontierBlacklist()
             self._lidar_door_cooldown_until: float = 0.0
             self._dwell_anchor_xy: Optional[Tuple[float, float]] = None
             self._dwell_since_mono: float = 0.0
@@ -2076,6 +2706,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self._explore_strategy: str = str(args.explore_strategy)
             self._explore_phase: str = "MACRO_EXPLORE" if self._explore_strategy == "two_phase" else "LEGACY"
             self._deferred_doors = DeferredDoorQueue()
+            self._opening_tracker = LidarOpeningTracker()
+            self._door_jobs = DoorJobManager()
+            self._excursion_leash: Optional[ExcursionLeash] = None
+            self._battery_soc_pct: Optional[float] = None
             self._last_known_bfs_home_m: float = 0.0
             self._last_new_target_mono: float = time.monotonic()
             self._active_door_room_start_mono: Optional[float] = None
@@ -2129,6 +2763,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self.create_subscription(OccupancyGrid, "/go2/fused_map", self._on_fused_map, map_qos)
             self.create_subscription(OccupancyGrid, "/map", self._on_map, map_qos)
             self.create_subscription(String, "/go2/vlm/scene", self._on_vlm_scene, 10)
+            try:
+                from unitree_go.msg import LowState  # type: ignore[import-not-found]
+                self.create_subscription(LowState, "/lf/lowstate", self._on_lowstate, sensor_qos)
+            except Exception:
+                pass
 
             self.pub_cmd = self.create_publisher(Twist, "/cmd_vel", 10)
             self.pub_vlm_cmd = self.create_publisher(String, "/go2/vlm/command", 10)
@@ -2308,6 +2947,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             with self._lock:
                 self._tilt_deg = tilt
 
+        def _on_lowstate(self, msg: Any) -> None:
+            try:
+                soc = float(msg.bms_state.soc)
+                if 0.0 <= soc <= 100.0:
+                    with self._lock:
+                        self._battery_soc_pct = soc
+            except Exception:
+                pass
+
         def _on_odom(self, msg: Odometry) -> None:
             p = msg.pose.pose.position
             q = msg.pose.pose.orientation
@@ -2474,6 +3122,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             if ev is not None:
                                 self._log_explorer_event(ev)
                             self._active_door_room_start_mono = now_mono
+                            self._excursion_leash = ExcursionLeash(self._active_open_door["door_xy"], now_mono)
+                            self._log_explorer_event({
+                                "event_type": "DOOR_ENTER",
+                                "reason": "DOOR_ENTER",
+                                "door_xy": [round(float(self._active_open_door["door_xy"][0]), 2), round(float(self._active_open_door["door_xy"][1]), 2)],
+                            })
                         self._entered_door_xys.append(self._active_open_door["door_xy"])
                         self.get_logger().info(
                             f"[EXPLORE] Completed open door entry at ({self._active_open_door['door_xy'][0]:+.1f}, "
@@ -2499,10 +3153,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 self._skipped_doors = [(xy, until) for xy, until in self._skipped_doors if until > now_mono]
                 blocked_door_xys = list(self._entered_door_xys) + [xy for xy, _ in self._skipped_doors]
 
+                # Continuous 2D horizontal-slab LiDAR opening detector during SWEEP / navigation
+                with self._lock:
+                    raw_scan_snap = self._raw_scan
+                    act_vx_s, act_vyaw_s = self._actual_vel
+                if raw_scan_snap is not None:
+                    r_list_s, amin_s, ainc_s, rmin_s, rmax_s = raw_scan_snap
+                    new_openings = self._opening_tracker.process_scan(
+                        r_list_s, amin_s, ainc_s, pose,
+                        vx=act_vx_s, vyaw=act_vyaw_s, range_min=rmin_s, range_max=rmax_s,
+                    )
+                    for op in new_openings:
+                        job, is_new = self._door_jobs.upsert_candidate(op["center_xy"], op["normal_yaw"], op["width_m"])
+                        if is_new:
+                            self._log_explorer_event({
+                                "event_type": "DOOR_CANDIDATE",
+                                "reason": "DOOR_CANDIDATE",
+                                "job_id": job["job_id"],
+                                "center_xy": list(job["center_xy"]),
+                                "width_m": job["width_m"],
+                            })
+
                 if self._explore_strategy == "two_phase" and not self._loop_return_active and not self._pass2_queue:
                     # Two-phase mode: queue every confirmed open door during MACRO_EXPLORE (and newly spotted ones in GAP_EXPLOIT)
                     self._enqueue_visible_open_doors(vlm_scene, pose, m)
-                else:
+                elif not args.door_classify_only:
                     # Legacy mode: enter confirmed open doors immediately (Commits 1 & 2 remain fully active)
                     vlm_confirmed_door = pick_unvisited_open_door(vlm_scene, pose, blocked_door_xys)
                     if (
@@ -2556,16 +3231,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 self._publish_explore_markers(pose)
                 return
 
-            # Prune expired skipped frontiers (45s anti-ping-pong cooldown) & break local dwell (>15s in same 2.0m spot)
+            # Prune expired skipped frontiers & escalating blacklist, break local dwell (>15s in same 2.0m spot)
+            m_grid_arr = np.asarray(m.data, dtype=np.int16).reshape((int(m.info.height), int(m.info.width))) if len(m.data) >= int(m.info.width) * int(m.info.height) else None
+            m_origin = (float(m.info.origin.position.x), float(m.info.origin.position.y))
             with self._lock:
                 self._skipped_frontiers = [(xy, until) for xy, until in self._skipped_frontiers if until > now_mono]
+                self._frontier_blacklist.prune(
+                    now_mono, m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin
+                )
                 if self._dwell_anchor_xy is None or math.hypot(rx - self._dwell_anchor_xy[0], ry - self._dwell_anchor_xy[1]) > 2.0:
                     self._dwell_anchor_xy = (rx, ry)
                     self._dwell_since_mono = now_mono
                 elif (now_mono - self._dwell_since_mono) >= 15.0:
                     self._skipped_frontiers.append(((rx, ry), now_mono + 60.0))
+                    occ_f = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, (rx, ry))
+                    self._frontier_blacklist.record_failure((rx, ry), now_mono, occ_f)
                     if self._frontier_xy is not None:
                         self._skipped_frontiers.append((self._frontier_xy, now_mono + 60.0))
+                        occ_ff = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, self._frontier_xy)
+                        self._frontier_blacklist.record_failure(self._frontier_xy, now_mono, occ_ff)
                         self._frontier_xy = None
                         self._frontier_avoid_hits = 0
                     self._visit_counts[(int(math.floor(rx)), int(math.floor(ry)))] = (
@@ -2575,18 +3259,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     self._dwell_since_mono = now_mono
                     ts_now = time.strftime("%H:%M:%S")
                     self.get_logger().info(
-                        f"[EXPLORE] [{ts_now}] Dwelling >15s near ({rx:+.1f}, {ry:+.1f}) — skipping local area for 60s to push into new space!"
+                        f"[EXPLORE] [{ts_now}] Dwelling >15s near ({rx:+.1f}, {ry:+.1f}) — skipping local area to push into new space!"
                     )
                 skipped_f_xys = [xy for xy, _ in self._skipped_frontiers]
 
-            # Frontier target commitment (hysteresis): keep pursuing locked frontier for up to 18s until reached or blocked!
+            # Frontier target commitment (hysteresis): keep pursuing locked frontier until reached, unreachable, or failed!
             keep_locked = False
             with self._lock:
+                cur_goal_xy = self._frontier_xy
                 if self._frontier_xy is not None and self._frontier_avoid_hits >= 2:
-                    self._skipped_frontiers.append((self._frontier_xy, now_mono + 45.0))
+                    occ_ff = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, self._frontier_xy)
+                    fc = self._frontier_blacklist.record_failure(self._frontier_xy, now_mono, occ_ff)
+                    self._skipped_frontiers.append((self._frontier_xy, now_mono + (30.0 if fc == 1 else 90.0)))
                     skipped_f_xys.append(self._frontier_xy)
                     self.get_logger().info(
-                        f"[EXPLORE] Skipped obstructed frontier {self._frontier_xy} for 45s after 2 avoids — picking open corridor!"
+                        f"[EXPLORE] Blacklisted obstructed frontier {self._frontier_xy} (fail#{fc}) — picking reachable corridor!"
                     )
                     self._frontier_xy = None
                     self._frontier_avoid_hits = 0
@@ -2598,11 +3285,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     if d_lock > 1.8 and age_lock < 18.0 and not already_covered:
                         wp = compute_grid_bfs_next_waypoint(
                             m.data, int(m.info.width), int(m.info.height), float(m.info.resolution),
-                            (float(m.info.origin.position.x), float(m.info.origin.position.y)), (rx, ry), (fx, fy)
+                            m_origin, (rx, ry), (fx, fy), obstacle_clearance_m=GO2_INFLATE_RADIUS_M,
                         )
-                        tx_f, ty_f = wp if wp is not None else (fx, fy)
-                        self._frontier_bearing = _wrap_pi(math.atan2(ty_f - ry, tx_f - rx) - pose[2])
-                        keep_locked = True
+                        if wp is not None:
+                            self._frontier_bearing = _wrap_pi(math.atan2(wp[1] - ry, wp[0] - rx) - pose[2])
+                            keep_locked = True
+                        else:
+                            # Never straight-line fall back when BFS finds no path!
+                            occ_ff = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, (fx, fy))
+                            self._frontier_blacklist.record_failure((fx, fy), now_mono, occ_ff)
+                            self._frontier_xy = None
+                            self._frontier_bearing = None
 
             if not keep_locked:
                 res = find_best_frontier_bearing(
@@ -2610,18 +3303,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     int(m.info.width),
                     int(m.info.height),
                     float(m.info.resolution),
-                    (float(m.info.origin.position.x), float(m.info.origin.position.y)),
+                    m_origin,
                     pose,
                     visited_bins=visit_counts,
                     visited_targets=visited_target_xys,
                     skipped_frontiers=skipped_f_xys,
+                    blacklist=self._frontier_blacklist,
+                    now_mono=now_mono,
+                    current_goal_xy=cur_goal_xy,
                 )
+                wp_res: Optional[Tuple[float, float]] = None
+                if res is not None:
+                    wp_res = compute_grid_bfs_next_waypoint(
+                        m.data, int(m.info.width), int(m.info.height), float(m.info.resolution),
+                        m_origin, (rx, ry), (res[0], res[1]), obstacle_clearance_m=GO2_INFLATE_RADIUS_M,
+                    )
+                    if wp_res is None:
+                        # Never straight-line fall back: fail & blacklist unreachable goal
+                        occ_ff = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, (res[0], res[1]))
+                        self._frontier_blacklist.record_failure((res[0], res[1]), now_mono, occ_ff)
+                        res = None
                 with self._lock:
-                    if res is None:
+                    if res is None or wp_res is None:
                         self._frontier_bearing = None
                         self._frontier_xy = None
                         if self._no_frontier_since_mono is None:
                             self._no_frontier_since_mono = now_mono
+                            self._log_explorer_event({"event_type": "NO_FRONTIER", "reason": "NO_FRONTIER", "reach_m": round(self._max_dist_from_start, 2)})
                         if (
                             self._explore_strategy != "two_phase"
                             and not self._loop_closed
@@ -2636,12 +3344,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             )
                     else:
                         self._frontier_xy = (res[0], res[1])
-                        wp = compute_grid_bfs_next_waypoint(
-                            m.data, int(m.info.width), int(m.info.height), float(m.info.resolution),
-                            (float(m.info.origin.position.x), float(m.info.origin.position.y)), (rx, ry), (res[0], res[1])
-                        )
-                        tx_f, ty_f = wp if wp is not None else (res[0], res[1])
-                        self._frontier_bearing = _wrap_pi(math.atan2(ty_f - ry, tx_f - rx) - pose[2])
+                        self._frontier_bearing = _wrap_pi(math.atan2(wp_res[1] - ry, wp_res[0] - rx) - pose[2])
                         self._frontier_locked_mono = now_mono
                         self._frontier_avoid_hits = 0
                         self._no_frontier_since_mono = None
@@ -2651,15 +3354,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 est_ret = self._update_explore_phase(pose, m, now_mono)
                 with self._lock:
                     cur_phase = self._explore_phase
-                    need_pop = cur_phase == "GAP_EXPLOIT" and self._active_open_door is None
+                    need_pop = (cur_phase == "GAP_EXPLOIT") and (self._active_open_door is None) and (not args.door_classify_only)
                     room_start = self._active_door_room_start_mono
                     has_frontier_now = self._frontier_xy is not None
+                    leash = self._excursion_leash
+                    soc_now = self._battery_soc_pct
+                if leash is not None:
+                    leash.update_pose((rx, ry))
+                    rem_g = max(0.0, args.max_duration_sec - (now_mono - self._start_mono))
+                    hit_why = leash.check_budget(now_mono, rem_global_sec=rem_g, est_return_sec=est_ret, battery_soc_pct=soc_now)
+                    if hit_why is not None:
+                        self._log_explorer_event({"event_type": "EXCURSION_BUDGET_HIT", "reason": "EXCURSION_BUDGET_HIT", "budget": hit_why})
+                        self._log_explorer_event({"event_type": "ROOM_DONE", "reason": "ROOM_DONE", "door_xy": list(leash.door_xy)})
+                        self.get_logger().info(f"[EXPLORE/LEASH] Excursion budget hit ({hit_why}) — returning through door!")
+                        with self._lock:
+                            self._active_door_room_start_mono = None
+                            self._excursion_leash = None
+                        room_start = None
                 if need_pop and room_start is not None:
                     rem_time = max(0.0, args.max_duration_sec - (now_mono - self._start_mono))
                     per_door_cap = effective_per_door_cap_sec(rem_time, est_ret)
                     if (now_mono - room_start) >= per_door_cap or not has_frontier_now:
+                        self._log_explorer_event({"event_type": "ROOM_DONE", "reason": "ROOM_DONE"})
                         with self._lock:
                             self._active_door_room_start_mono = None
+                            self._excursion_leash = None
                         room_start = None
                 if need_pop and room_start is None:
                     known_open_ids: Optional[Set[int]] = None
@@ -3253,10 +3972,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
             with self._lock:
                 vt_snap = [(float(t["x"]), float(t["y"])) for t in self._visited_targets]
+                vc_fwd_snap = dict(self._visit_counts)
             fwd_visited = any(
                 math.hypot(pose[0] + d * math.cos(pose[2]) - vx_t, pose[1] + d * math.sin(pose[2]) - vy_t) < 2.4
                 for d in (1.6, 2.8)
                 for vx_t, vy_t in vt_snap
+            ) or any(
+                vc_fwd_snap.get((int(math.floor(pose[0] + d * math.cos(pose[2]))), int(math.floor(pose[1] + d * math.sin(pose[2])))), 0)
+                >= VISITED_BIN_CORRIDOR_SUPPRESS_COUNT
+                for d in (1.6, 2.8)
             )
 
             # Precedence 3: Single-boolean asymmetric FurnitureGuardState (2-frame trigger, 1-frame release)

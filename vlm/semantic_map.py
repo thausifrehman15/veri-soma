@@ -891,6 +891,75 @@ def _paint_grid_segment(
         )
 
 
+def _mask_enclosed_semantic_pockets(
+    grid: np.ndarray,
+    semantic_mask: np.ndarray,
+    max_pocket_cells: int = 6,
+    min_enclosed_frac: float = 0.60,
+) -> int:
+    """Suppress tiny unknown (-1) pockets enclosed by furniture footprints or occupied cells.
+
+    Never masks large open unknown regions (> max_pocket_cells) next to furniture so real
+    unexplored openings beside chairs remain valid frontiers.
+    """
+    h, w = grid.shape
+    if not np.any(semantic_mask):
+        return 0
+    # Candidate unknown cells within 1 cell of a painted semantic furniture footprint
+    near_sem = np.zeros_like(semantic_mask)
+    near_sem[1:, :] |= semantic_mask[:-1, :]
+    near_sem[:-1, :] |= semantic_mask[1:, :]
+    near_sem[:, 1:] |= semantic_mask[:, :-1]
+    near_sem[:, :-1] |= semantic_mask[:, 1:]
+    seed_ys, seed_xs = np.nonzero((grid == -1) & near_sem)
+    if len(seed_ys) == 0:
+        return 0
+
+    visited = np.zeros((h, w), dtype=bool)
+    masked_count = 0
+    for sy, sx in zip(seed_ys.tolist(), seed_xs.tolist()):
+        if visited[sy, sx] or grid[sy, sx] != -1:
+            continue
+        comp: List[Tuple[int, int]] = []
+        queue: List[Tuple[int, int]] = [(sy, sx)]
+        visited[sy, sx] = True
+        too_large = False
+        while queue:
+            cy, cx = queue.pop()
+            comp.append((cy, cx))
+            if len(comp) > max_pocket_cells:
+                too_large = True
+                break
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                ny, nx = cy + dy, cx + dx
+                if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and grid[ny, nx] == -1:
+                    visited[ny, nx] = True
+                    queue.append((ny, nx))
+        if too_large or not comp:
+            continue
+        comp_set = set(comp)
+        boundary_total = 0
+        boundary_enclosed = 0
+        for cy, cx in comp:
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    if dy == 0 and dx == 0:
+                        continue
+                    ny, nx = cy + dy, cx + dx
+                    if not (0 <= ny < h and 0 <= nx < w):
+                        boundary_total += 1
+                        boundary_enclosed += 1
+                    elif (ny, nx) not in comp_set:
+                        boundary_total += 1
+                        if grid[ny, nx] >= 50 or semantic_mask[ny, nx]:
+                            boundary_enclosed += 1
+        if boundary_total > 0 and (boundary_enclosed / float(boundary_total)) >= min_enclosed_frac:
+            for cy, cx in comp:
+                grid[cy, cx] = 90
+            masked_count += len(comp)
+    return masked_count
+
+
 def fuse_lidar_vlm_occupancy_grid(
     grid_data: Sequence[int],
     width: int,
@@ -900,13 +969,15 @@ def fuse_lidar_vlm_occupancy_grid(
     landmarks: Sequence[Dict[str, Any]],
     hazard_zones: Sequence[Dict[str, Any]],
     pathways: Optional[Sequence[Dict[str, Any]]] = None,
+    virtual_walls: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Tuple[List[int], Dict[str, int]]:
     """Fuse 2D LiDAR SLAM OccupancyGrid with VLM-verified semantic structure (doors, furniture, glass/hazards).
 
+    Output-only layer (/go2/fused_map); never fed back into SLAM /scan input.
     - Unknown floor speckles along confirmed LiDAR+VLM pathways -> free (0), never erasing solid walls.
-    - Solid static furniture (tables/desks/sofas/cabinets) -> occupied (90), preventing low-LiDAR under-table traps.
-    - Closed doors & glass doors -> solid doorway barrier (100).
-    - Open doors -> navigable doorway gap (0) across threshold so autonomous exploration flows between rooms.
+    - Solid static furniture (tables/desks/sofas/cabinets) -> occupied (90), plus enclosed-pocket-only masking.
+    - Closed doors & glass_suspect / GLASS_CLOSED doors -> solid virtual-wall barrier (100).
+    - Open doors (non-glass_suspect) -> navigable doorway gap (0) across threshold.
     - VLM hazards (glass walls, wet floor, cable clutter, drop-offs) -> occupied (95).
     """
     stats = {
@@ -915,11 +986,14 @@ def fuse_lidar_vlm_occupancy_grid(
         "closed_doors_sealed": 0,
         "open_doors_carved": 0,
         "hazards_painted": 0,
+        "virtual_walls_stamped": 0,
+        "semantic_pockets_masked": 0,
     }
     if width <= 0 or height <= 0 or resolution <= 0.0 or len(grid_data) < width * height:
         return list(grid_data), stats
 
     grid = np.asarray(grid_data[: width * height], dtype=np.int8).reshape((height, width)).copy()
+    semantic_mask = np.zeros((height, width), dtype=bool)
     ox, oy = float(origin_xy[0]), float(origin_xy[1])
 
     # 1. Fill unknown (-1) floor speckles along confirmed straight pathways without overwriting real walls
@@ -932,7 +1006,7 @@ def fuse_lidar_vlm_occupancy_grid(
         _paint_grid_segment(grid, ox, oy, resolution, (sxy[0], sxy[1]), (exy[0], exy[1]), half_w, 0, only_if_unknown=True)
         stats["pathways_cleared"] += 1
 
-    # 2. Paint solid static furniture footprints & open/closed doors
+    # 2. Paint solid static furniture footprints & open/closed/glass_suspect doors
     furniture_radii = {
         "table": 0.48, "desk": 0.50, "counter": 0.45,
         "sofa": 0.58, "couch": 0.58,
@@ -946,6 +1020,7 @@ def fuse_lidar_vlm_occupancy_grid(
         lbl = str(lm.get("label", "")).strip().lower()
         cat = str(lm.get("category") or classify_object_category(lbl)).lower()
         st = str(lm.get("state", "")).strip().lower()
+        glass_suspect = bool(lm.get("glass_suspect", False))
 
         if cat == "door":
             app = lm.get("approach_xy") or [px - 1.0, py]
@@ -953,19 +1028,49 @@ def fuse_lidar_vlm_occupancy_grid(
             vn = math.hypot(vx, vy)
             ux, uy = (vx / vn, vy / vn) if vn > 1e-3 else (1.0, 0.0)
             tx, ty = -uy, ux  # Tangent across the doorway width
-            if lbl == "glass_door" or st != "open":
-                p0 = (px - 0.42 * tx, py - 0.42 * ty)
-                p1 = (px + 0.42 * tx, py + 0.42 * ty)
-                _paint_grid_segment(grid, ox, oy, resolution, p0, p1, 0.10, 100)
+            if glass_suspect or st != "open" or (lbl == "glass_door" and st != "open"):
+                half_span = max(0.42, min(0.80, 0.5 * float(lm.get("width_m", 0.90) or 0.90)))
+                p0 = (px - half_span * tx, py - half_span * ty)
+                p1 = (px + half_span * tx, py + half_span * ty)
+                _paint_grid_segment(grid, ox, oy, resolution, p0, p1, 0.12, 100)
                 stats["closed_doors_sealed"] += 1
+                if glass_suspect or lbl == "glass_door":
+                    stats["virtual_walls_stamped"] += 1
             else:
                 p0 = (px - 0.42 * ux, py - 0.42 * uy)
                 p1 = (px + 0.42 * ux, py + 0.42 * uy)
                 _paint_grid_segment(grid, ox, oy, resolution, p0, p1, 0.34, 0)
                 stats["open_doors_carved"] += 1
         elif lbl in furniture_radii:
-            _paint_grid_disc(grid, ox, oy, resolution, px, py, furniture_radii[lbl], 90)
+            rad = furniture_radii[lbl]
+            _paint_grid_disc(grid, ox, oy, resolution, px, py, rad, 90)
+            rc = int(math.floor((px - ox) / resolution))
+            rr = int(math.floor((py - oy) / resolution))
+            cr = max(1, int(math.ceil(rad / resolution)))
+            for yy in range(max(0, rr - cr), min(height, rr + cr + 1)):
+                for xx in range(max(0, rc - cr), min(width, rc + cr + 1)):
+                    wx = ox + (xx + 0.5) * resolution
+                    wy = oy + (yy + 0.5) * resolution
+                    if (wx - px) ** 2 + (wy - py) ** 2 <= rad * rad:
+                        semantic_mask[yy, xx] = True
             stats["furniture_painted"] += 1
+
+    # 2b. Stamp active explicit virtual walls (GLASS_CLOSED / CLOSED_DOOR jobs)
+    for vw in virtual_walls or []:
+        if not vw.get("active", True):
+            continue
+        cxy = vw.get("center_xy")
+        if not cxy or len(cxy) < 2:
+            continue
+        px, py = float(cxy[0]), float(cxy[1])
+        nyaw = float(vw.get("normal_yaw", 0.0) or 0.0)
+        tx, ty = -math.sin(nyaw), math.cos(nyaw)
+        half_span = max(0.45, min(0.90, 0.5 * float(vw.get("width_m", 0.90) or 0.90)))
+        _paint_grid_segment(grid, ox, oy, resolution, (px - half_span * tx, py - half_span * ty), (px + half_span * tx, py + half_span * ty), 0.12, 100)
+        stats["virtual_walls_stamped"] += 1
+
+    # 2c. Suppress tiny unknown (-1) pockets enclosed by semantic furniture footprints / occupied walls
+    stats["semantic_pockets_masked"] = _mask_enclosed_semantic_pockets(grid, semantic_mask)
 
     # 3. Paint VLM hazards (glass barriers, wet floors, cable clutter, drop-offs, stairs)
     for hz in hazard_zones or []:

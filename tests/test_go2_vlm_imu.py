@@ -2239,5 +2239,283 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertEqual(why_b, "LIDAR_BACKUP")
 
 
+class Section10AcceptanceTests(unittest.TestCase):
+    """All 15 acceptance tests for Phase A (Dijkstra utility, semantic pockets, blacklist)
+    and Phase B (LidarOpeningTracker, 2-view DOOR_VERIFY, scan-to-map health, virtual walls, ExcursionLeash)."""
+
+    def test_acc_01_frontier_behind_sealed_wall_returns_none(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+
+        w, h, res = 80, 80, 0.1
+        grid = np.full((h, w), -1, dtype=np.int16)
+        grid[20:40, 20:60] = 0     # Explored room around robot at (0, 0)
+        grid[19, 19:61] = 100      # Solid outer perimeter walls
+        grid[40, 19:61] = 100
+        grid[19:41, 19] = 100
+        grid[19:41, 60] = 100
+        # Stray unknown cells ONLY outside the sealed wall -> unreachable!
+        self.assertIsNone(find_best_frontier_bearing(grid.ravel().tolist(), w, h, res, (-4.0, -3.0), (0.0, 0.0, 0.0)))
+
+    def test_acc_02_enclosed_table_speckles_masked_open_corridor_kept(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+        from vlm.semantic_map import fuse_lidar_vlm_occupancy_grid
+
+        w, h, res = 100, 100, 0.1
+        grid = np.zeros((h, w), dtype=np.int16)
+        # Put a real unexplored corridor on the +X side (x > +2.5m)
+        grid[:, 75:100] = -1
+        # Put a tiny 2x2 unknown speckle just outside the 0.48m table disc at (-1.8, 0.0) surrounded by walls/table
+        grid[49:51, 25:27] = -1
+        grid[47:53, 24] = 100
+        grid[48, 24:29] = 100
+        grid[51, 24:29] = 100
+        lms = [{"label": "table", "category": "furniture", "position_xy": [-1.8, 0.0], "state": ""}]
+        fused, stats = fuse_lidar_vlm_occupancy_grid(grid.ravel().tolist(), w, h, res, (-5.0, -5.0), lms, [])
+        self.assertGreaterEqual(stats["semantic_pockets_masked"], 1)
+        # Large +X corridor remains completely unmasked and is selected!
+        pick = find_best_frontier_bearing(fused, w, h, res, (-5.0, -5.0), (0.0, 0.0, 0.0))
+        self.assertIsNotNone(pick)
+        self.assertGreater(pick[0], 2.0)
+
+    def test_acc_03_near_bfs_frontier_beats_far_across_u_wall(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+
+        # 80x80 grid (0.2m res -> 16m x 16m), robot at (4.0, 4.0)
+        w, h, res = 80, 80, 0.2
+        grid = np.zeros((h, w), dtype=np.int16)
+        # U-wall blocking direct path to (7.0, 4.0), forcing 16m+ detour around y=12m
+        grid[5:60, 28] = 100
+        grid[55:75, 45:75] = -1  # Far unknown behind U-wall
+        grid[30:45, 5:12] = -1   # Near local unknown at x ~ 2.4m (4m direct!)
+        pick = find_best_frontier_bearing(grid.ravel().tolist(), w, h, res, (0.0, 0.0), (4.0, 4.0, math.pi))
+        self.assertIsNotNone(pick)
+        self.assertLess(pick[0], 3.5)
+
+    def test_acc_04_dijkstra_revisit_cost_prefers_clean_path(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+
+        w, h, res = 80, 80, 0.2
+        grid = np.zeros((h, w), dtype=np.int16)
+        # Equal-distance frontiers at x=-4m (heavily visited corridor) vs x=+4m (clean corridor)
+        grid[30:50, 0:15] = -1
+        grid[30:50, 65:80] = -1
+        # Heavy visits on the -X side between robot (8.0, 8.0) and x=3.0m
+        vb = {(bx, 8): 15 for bx in range(3, 8)}
+        pick = find_best_frontier_bearing(grid.ravel().tolist(), w, h, res, (0.0, 0.0), (8.0, 8.0, 0.0), visited_bins=vb)
+        self.assertIsNotNone(pick)
+        self.assertGreater(pick[0], 10.0)  # Chooses the clean +X side!
+
+    def test_acc_05_strict_blacklist_ladder_and_300s_cap(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            FRONTIER_BLACKLIST_MAX_SEC,
+            FrontierBlacklist,
+            find_best_frontier_bearing,
+        )
+
+        bl = FrontierBlacklist()
+        fc1 = bl.record_failure((3.0, 0.0), now_mono=10.0)
+        self.assertEqual(fc1, 1)
+        self.assertTrue(bl.is_blocked((3.0, 0.0), now_mono=35.0))
+        self.assertFalse(bl.is_blocked((3.0, 0.0), now_mono=45.0))
+
+        fc2 = bl.record_failure((3.0, 0.0), now_mono=50.0)
+        self.assertEqual(fc2, 2)
+        self.assertTrue(bl.is_blocked((3.0, 0.0), now_mono=130.0))
+
+        fc3 = bl.record_failure((3.0, 0.0), now_mono=140.0, patch_occ_frac=0.10)
+        self.assertEqual(fc3, 3)
+        # Capped at FRONTIER_BLACKLIST_MAX_SEC (300s) even if map never changes
+        self.assertTrue(bl.is_blocked((3.0, 0.0), now_mono=400.0))
+        self.assertFalse(bl.is_blocked((3.0, 0.0), now_mono=140.0 + FRONTIER_BLACKLIST_MAX_SEC + 1.0))
+
+        # Strict exclusion in find_best_frontier_bearing: if the only frontier is blacklisted, returns None!
+        w, h, res = 60, 60, 0.1
+        grid = np.zeros((h, w), dtype=np.int16)
+        grid[20:40, 50:60] = -1
+        bl_only = FrontierBlacklist()
+        bl_only.record_failure((2.0, 0.0), now_mono=100.0)
+        self.assertIsNone(
+            find_best_frontier_bearing(grid.ravel().tolist(), w, h, res, (-3.0, -3.0), (0.0, 0.0, 0.0), blacklist=bl_only, now_mono=105.0)
+        )
+
+    def test_acc_06_hysteresis_no_switch_under_30pct_gain(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+
+        w, h, res = 80, 80, 0.2
+        grid = np.zeros((h, w), dtype=np.int16)
+        # Two nearly symmetric frontiers (~10% difference) at +X and -X; robot at (8.0, 8.0)
+        grid[30:48, 0:15] = -1
+        grid[30:50, 65:80] = -1
+        # Robot facing +Y (pi/2) so +X and -X are symmetric in bearing -> <30% gain diff keeps -X goal!
+        pick = find_best_frontier_bearing(
+            grid.ravel().tolist(), w, h, res, (0.0, 0.0), (8.0, 8.0, math.pi / 2.0),
+            current_goal_xy=(3.0, 7.8), hysteresis_ratio=1.30,
+        )
+        self.assertIsNotNone(pick)
+        self.assertLess(pick[0], 5.0)
+
+    def test_acc_07_narrow_gap_below_robot_width_rejected(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import GO2_MIN_DOOR_WIDTH_M, analyze_doorway_gap_from_scan
+
+        ang_min, ang_inc = -math.pi / 2.0, math.radians(1.0)
+        # 0.21m narrow gap in wall at 1.1m (< 1.40m open_depth_m; too narrow for Go2's 0.52m minimum doorway width)
+        ranges = [4.0 if abs(ang_min + i * ang_inc) <= math.radians(5.0) else 1.1 for i in range(181)]
+        gap = analyze_doorway_gap_from_scan(ranges, ang_min, ang_inc, target_bearing_rad=0.0)
+        self.assertFalse(gap["gap_found"])
+        self.assertLess(gap["gap_width_m"], GO2_MIN_DOOR_WIDTH_M)
+
+    def test_acc_08_glass_door_becomes_virtual_wall_never_crossed(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorJobManager, find_best_frontier_bearing
+        from vlm.semantic_map import fuse_lidar_vlm_occupancy_grid
+
+        mgr = DoorJobManager()
+        job, _ = mgr.upsert_candidate((2.0, 0.0), 0.0, 1.0)
+        job_upd, ev = mgr.apply_vlm_fusion(job["job_id"], lidar_clear=True, vlm_state="closed", material="glass")
+        self.assertEqual(ev, "GLASS_CLOSED")
+        self.assertTrue(job_upd["virtual_wall_active"])
+
+        # Virtual wall stamps into /go2/fused_map, blocking frontier behind the glass door!
+        w, h, res = 80, 80, 0.1
+        grid = np.zeros((h, w), dtype=np.int16)
+        grid[:, 65:80] = -1       # Unknown behind glass at x > +2.5m
+        grid[0:36, 59:61] = 100   # Wall above doorway
+        grid[45:80, 59:61] = 100  # Wall below doorway (leaving 0.9m gap at x=+2.0m, y=0.0m)
+        fused, stats = fuse_lidar_vlm_occupancy_grid(
+            grid.ravel().tolist(), w, h, res, (-4.0, -4.0), [], [], virtual_walls=mgr.active_virtual_walls()
+        )
+        self.assertGreaterEqual(stats["virtual_walls_stamped"], 1)
+        self.assertIsNone(find_best_frontier_bearing(fused, w, h, res, (-4.0, -4.0), (0.0, 0.0, 0.0)))
+
+    def test_acc_09_vlm_unavailable_defers_door_crossing(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorJobManager
+
+        job = {"job_id": 1, "material": "solid", "crossed_before": True, "glass_suspect": False}
+        decision, reason = DoorJobManager.evaluate_door_verify_gate(
+            job, [], loc_healthy=True, scan_consistency=0.90, local_lidar_clear=True,
+            forward_room_depth_m=3.0, vlm_available=False,
+        )
+        self.assertEqual(decision, "DEFER_VLM_UNAVAILABLE")
+        self.assertEqual(reason, "vlm_unavailable")
+
+    def test_acc_10_excursion_budget_hit_and_battery_triggers_return(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import ExcursionLeash
+
+        leash = ExcursionLeash((0.0, 0.0), start_mono=100.0, max_path_m=15.0, max_sec=120.0, min_battery_soc_pct=20.0)
+        leash.update_pose((0.0, 0.0))
+        leash.update_pose((8.0, 0.0))
+        self.assertIsNone(leash.check_budget(110.0, rem_global_sec=200.0, est_return_sec=30.0, battery_soc_pct=60.0))
+        # Path distance >= 15m triggers return
+        leash.update_pose((16.0, 0.0))
+        self.assertEqual(leash.check_budget(115.0, rem_global_sec=200.0, est_return_sec=30.0, battery_soc_pct=60.0), "path_distance")
+        # Low BMS battery SOC <= 20% triggers return
+        leash2 = ExcursionLeash((0.0, 0.0), start_mono=100.0)
+        self.assertEqual(leash2.check_budget(110.0, rem_global_sec=200.0, est_return_sec=30.0, battery_soc_pct=19.0), "battery_low")
+
+    def test_acc_11_lidar_opening_tracker_clean_depth_mismatch_and_turning(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import LidarOpeningTracker
+
+        ang_min, ang_inc = -math.pi / 2.0, math.radians(1.0)
+        tracker = LidarOpeningTracker(consec_scans=4)
+
+        # Case 1: Clean 0.9m doorway on same wall line (2.0m jambs, 5.0m deep gap) -> confirmed after 4 scans
+        clean_scan = [5.0 if abs(ang_min + i * ang_inc) <= math.radians(12.0) else 2.0 for i in range(181)]
+        for k in range(4):
+            conf = tracker.process_scan(clean_scan, ang_min, ang_inc, (0.0, 0.0, 0.0), vx=0.25, vyaw=0.05)
+        self.assertEqual(len(conf), 1)
+        self.assertGreaterEqual(conf[0]["width_m"], 0.60)
+
+        # Case 2: Two unrelated objects at different depths (left=1.2m, right=3.8m) -> REJECTED!
+        tracker2 = LidarOpeningTracker(consec_scans=1)
+        mismatch_scan = []
+        for i in range(181):
+            a = ang_min + i * ang_inc
+            if abs(a) <= math.radians(12.0):
+                mismatch_scan.append(6.0)
+            elif a < 0:
+                mismatch_scan.append(1.2)
+            else:
+                mismatch_scan.append(3.8)
+        self.assertEqual(tracker2.process_scan(mismatch_scan, ang_min, ang_inc, (0.0, 0.0, 0.0), vx=0.1, vyaw=0.0), [])
+
+        # Case 3: Gap seen while turning rapidly (vyaw=0.65 > 0.35) -> ignored during spin, confirmed with allow_turning/low vyaw
+        self.assertEqual(tracker2.process_scan(clean_scan, ang_min, ang_inc, (0.0, 0.0, 0.0), vx=0.0, vyaw=0.65), [])
+        self.assertEqual(len(tracker2.process_scan(clean_scan, ang_min, ang_inc, (0.0, 0.0, 0.0), vx=0.0, vyaw=0.65, allow_turning=True)), 1)
+
+    def test_acc_12_glass_suspect_door_requires_two_vlm_views(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorJobManager
+
+        job = {"job_id": 2, "material": "glass", "crossed_before": True, "glass_suspect": True}
+        one_view = [{"state": "open", "material": "glass", "confidence": 0.95, "hazard": False}]
+        dec1, _ = DoorJobManager.evaluate_door_verify_gate(
+            job, one_view, loc_healthy=True, scan_consistency=0.85, local_lidar_clear=True, forward_room_depth_m=3.5
+        )
+        self.assertEqual(dec1, "NEED_ANOTHER_VIEW")
+
+        two_views = one_view + [{"state": "open", "material": "glass", "confidence": 0.92, "hazard": False}]
+        dec2, _ = DoorJobManager.evaluate_door_verify_gate(
+            job, two_views, loc_healthy=True, scan_consistency=0.85, local_lidar_clear=True, forward_room_depth_m=3.5
+        )
+        self.assertEqual(dec2, "PASS")
+
+    def test_acc_13_07m_door_crossable_via_local_lidar_even_if_inflated_grid_closes_it(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorJobManager, GO2_MIN_DOOR_WIDTH_M, analyze_doorway_gap_from_scan
+
+        # Global 0.1m grid inflated by 0.28m closes a 0.70m doorway, but live local LiDAR sees 0.70m >= 0.52m!
+        ang_min, ang_inc = -math.pi / 2.0, math.radians(1.0)
+        ranges = [4.0 if abs(ang_min + i * ang_inc) <= math.radians(13.0) else 1.5 for i in range(181)]
+        gap = analyze_doorway_gap_from_scan(ranges, ang_min, ang_inc, target_bearing_rad=0.0)
+        self.assertTrue(gap["gap_found"])
+        self.assertGreaterEqual(gap["gap_width_m"], GO2_MIN_DOOR_WIDTH_M)
+
+        job = {"job_id": 3, "material": "solid", "crossed_before": True, "glass_suspect": False}
+        dec, _ = DoorJobManager.evaluate_door_verify_gate(
+            job, [{"state": "open", "material": "solid", "confidence": 0.90, "hazard": False}],
+            loc_healthy=True, scan_consistency=0.85, local_lidar_clear=bool(gap["gap_found"]),
+            forward_room_depth_m=3.2,
+        )
+        self.assertEqual(dec, "PASS")
+
+    def test_acc_14_virtual_wall_unstamped_only_after_fresh_vlm_and_lidar_confirm(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorJobManager
+
+        mgr = DoorJobManager()
+        job, _ = mgr.upsert_candidate((1.0, 0.0), 0.0, 0.9)
+        mgr.apply_vlm_fusion(job["job_id"], lidar_clear=True, vlm_state="closed", material="glass")
+        self.assertTrue(job["virtual_wall_active"])
+
+        # LiDAR alone or VLM alone MUST NOT unstamp!
+        self.assertFalse(mgr.try_unstamp_virtual_wall(job["job_id"], fresh_vlm_open=False, lidar_clear=True))
+        self.assertFalse(mgr.try_unstamp_virtual_wall(job["job_id"], fresh_vlm_open=True, lidar_clear=False))
+        self.assertTrue(job["virtual_wall_active"])
+
+        # Both fresh VLM open AND LiDAR clear unstamp cleanly
+        self.assertTrue(mgr.try_unstamp_virtual_wall(job["job_id"], fresh_vlm_open=True, lidar_clear=True))
+        self.assertFalse(job["virtual_wall_active"])
+        self.assertEqual(mgr.active_virtual_walls(), [])
+
+    def test_acc_15_localization_gate_refuses_crossing_when_scan_consistency_low(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorJobManager, compute_scan_to_map_consistency
+
+        w, h, res = 60, 60, 0.1
+        grid = np.zeros((h, w), dtype=np.int16)
+        grid[45, :] = 100  # Wall at y = +1.5m
+        ang_min, ang_inc = -math.pi / 4.0, math.radians(5.0)
+        # Endpoints at y = +1.5m -> high consistency; shifted endpoints at y = +0.5m -> low consistency (0.0)
+        good_scan = [1.5 / max(0.2, math.sin(ang_min + i * ang_inc)) if (ang_min + i * ang_inc) > 0.2 else float("inf") for i in range(19)]
+        drifted_scan = [0.5 for _ in range(19)]
+        c_good = compute_scan_to_map_consistency(good_scan, ang_min, ang_inc, (0.0, 0.0, 0.0), grid.ravel().tolist(), w, h, res, (-3.0, -3.0))
+        c_bad = compute_scan_to_map_consistency(drifted_scan, ang_min, ang_inc, (0.0, 0.0, 0.0), grid.ravel().tolist(), w, h, res, (-3.0, -3.0))
+        self.assertGreater(c_good, 0.80)
+        self.assertLess(c_bad, 0.20)
+
+        job = {"job_id": 4, "material": "solid", "crossed_before": True, "glass_suspect": False}
+        dec, reason = DoorJobManager.evaluate_door_verify_gate(
+            job, [{"state": "open", "material": "solid", "confidence": 0.95, "hazard": False}],
+            loc_healthy=True, scan_consistency=c_bad, local_lidar_clear=True, forward_room_depth_m=3.0,
+        )
+        self.assertEqual(dec, "HOLD_RELOCALIZE")
+        self.assertEqual(reason, "low_scan_to_map_consistency")
+
+
 if __name__ == "__main__":
     unittest.main()

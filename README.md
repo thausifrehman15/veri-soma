@@ -80,7 +80,8 @@ flowchart TB
 6. **VLM-Synchronized, Doorway-Squeezing Big-Office & Two-Phase Loop Mapper (`ros2_rviz/go2_vlm_explorer.py`, `scripts/launch_go2_auto_map.sh`)**:
    - Uses a strict single-tick precedence pipeline (**Hard Safety Shields → Wall-Normal Doorway Commit Box → Asymmetric Hysteresis Furniture Guard → Tactical Exploration**) with closed-loop **VLM-Plan-Then-Execute** (`--vlm-sync`, ON by default), **Pass-1 coverage-first visited regions (`T1, T2, ...`, `maps/explore_targets.yaml`)**, and live Foxglove 3D markers (`/go2/explore/markers`, mirrored on `/go2/aruco_markers`: `2.4 m` cyan covered-region discs, gold/green active goal beacon + ray, violet `#a855f7` `GAP #n` deferred-doorway pins, and floating `[MACRO]/[EXPLOIT]/[RETURN] [STATE]` badge).
    - **Wall-Aligned Doorway Commit Box & Asymmetric Furniture Guard (active in both `legacy` and `two_phase`)**: Fits local wall normal from map cells (`estimate_door_normal_yaw`), scales lateral half-width to observed door width (`0.55–1.10 m`), defers `AWAIT_VLM` strictly while committed (`-1.00 m..+0.80 m`) with jitter-proof high-water-mark progress (`+0.20 m`, `8.0 s` stall / `20.0 s` cap) and transient safety-abort cooldown (`12.0 s`, max `3` aborts), and evaluates furniture obstruction with hysteresis and 2-frame trigger / 1-frame release (`FURN_BLOCK_NARROW_M=1.50`, `FURN_BLOCK_FRONT_M=1.10`, `FURN_BLOCK_FLOOR_FRAC=0.20`, tunable via `--furn-block-front-m`).
-   - **Opt-In Two-Phase Exploration (`--explore-strategy legacy|two_phase`, default `legacy`)**: In `two_phase`, Go2 runs **`MACRO_EXPLORE`** first (mapping long corridors `>= 2.80 m` and wide frontiers while queueing spotted open doorways into `DeferredDoorQueue` with `1.4 m + 45°` normal-aware dedup), transitions via pure-function `step_explore_phase()` into **`GAP_EXPLOIT`** (popping queued doors in dynamically recomputed live BFS path-cost order with pop-time + approach-time LiDAR re-validation, `MAX_DOOR_RETRIES_COUNT=2`, and effective per-door cap `min(45 s, rem - est_return)`), and initiates **`LOOP_RETURN`** within a conservative return margin (`max(last_bfs, 2.0 * euclid) / 0.28 + 18 s`). `scripts/finalize_run_logs.py` derives `metrics_summary.json["explorer"]["deferred_doors"]` (including `unreachable_fraction`) strictly from `explorer_events.jsonl`.
+   - **Inflated-Grid Dijkstra Frontier Utility, Blacklist Ladder & Reversible Virtual Walls (`go2_vlm_explorer.py`, `semantic_map.py`)**: Replaces Euclidean frontier scoring with single-pass `heapq` Dijkstra on the `0.28 m`-inflated grid (`compute_dijkstra_cost_fields`, `cell_cost = 1 + 0.45 * visits`, `15–25 ms` on Orin NX), connected frontier clustering (`>= 0.50 m`), `utility = gain / (path_cost + revisit_cost)`, `30%` hysteresis, escalating blacklist ladder (`30 s -> 90 s -> map-change`, capped at `300 s`, strict no-fallback), `visit_counts >= 4` corridor suppression, zero straight-line fallback when BFS finds no path, enclosed-pocket-only semantic masking (`_mask_enclosed_semantic_pockets`), and reversible `GLASS_CLOSED`/`CLOSED_DOOR` virtual walls in output-only `/go2/fused_map` (unstamped only after fresh VLM `open` + LiDAR clearance).
+   - **LiDAR Opening Detector, 2-View Verification Gate & Excursion Leash**: Continuous `LidarOpeningTracker` (`0.6–1.5 m` co-linear wall gaps over `>= 4` low-yaw scans), `DoorJobManager` (fusion table + 2-view `DOOR_VERIFY` gate for first crossings / `glass` / `unknown` / erratic returns + `compute_scan_to_map_consistency() >= 0.55` + `--door-classify-only` Phase B.1 staging flag), and `ExcursionLeash` (`20 m` path, `150 s` room time, global return margin, `/lf/lowstate` BMS `soc <= 20%`, and recovery cap).
 7. **Spatial Natural-Language Navigation & Dataset/Dual-Model Training (`scripts/go2_vlm_cli.py`, `data_collection/`, `tools/dataset/`, `training/`)**:
    - Supports ordinal/side/state NL goals directly over the built semantic map (e.g., `"go to the third door on the right"`), standalone SDK JPEG/MJPEG capture (`data_collection/`), ROS 2 bag + MP4 recorder + PC OpenVINO `Qwen3-VL-4B` pre-annotation editor (`tools/dataset/`), PyTorch `CogFuseWorldModel` + `OversightPolicyNet`, and 4-bit QLoRA fine-tuning of `Qwen/Qwen3-VL-2B-Instruct`.
 
@@ -142,7 +143,7 @@ veri-soma/
 │   ├── requirements_gpu.txt         # Isolated venv dependencies for external GPU QLoRA training
 │   └── evaluate_ablation.py         # Generate conference Markdown/JSON ablation tables
 ├── docs/ & results/                 # Qwen3-VL live runbook (`docs/qwen3_live.md`), handle-rule report (`results/handle_rule/20261211/`) & paper verification JSONs
-└── tests/                           # 176 unit tests: ROS/SLAM & VERI-SOMA IMU/VLM/Explorer (53), Qwen3 glass/handle/entry/quality/streaming (95), editor/collection/stability (28) + corridor replay fixture
+└── tests/                           # 191 unit tests: ROS/SLAM & VERI-SOMA IMU/VLM/Explorer (68), Qwen3 glass/handle/entry/quality/streaming (95), editor/collection/stability (28) + corridor replay fixture
 ```
 
 ---
@@ -178,25 +179,32 @@ bash live_vlm/run_qwen3_compact.sh
 
 ### 1. Stage 1 — LiDAR + VLM Fused Office Mapping (Manual or Autonomous Corridor Loop)
 
+Open 4 terminals on the Go2 Jetson Orin NX (in `/home/unitree/go2_slam_vlm`). All commands below are single-line copy-pasteable:
+
 ```bash
 # Terminal 1: Start L1 LiDAR SLAM + IMU/Odom EKF + Foxglove WebSocket (:8766)
-./scripts/launch_go2_slam_mapping.sh --foxglove --ekf
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_slam_mapping.sh --foxglove --ekf
 
-# Terminal 2 (Recommended — auto-starts CUDA Qwen3-VL-2B on :18080, loads checkpoints, publishes /go2/fused_map):
-./scripts/launch_go2_vlm.sh --auto-map
+# Terminal 2 (Recommended — auto-starts CUDA Qwen3-VL-2B on :18080, resets previous map, publishes /go2/fused_map):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_vlm.sh --auto-map
 
-# OR Terminal 2B (Local Ollama Qwen3-VL-2B fallback):
-OLLAMA_MAX_LOADED_MODELS=1 ./scripts/launch_go2_vlm.sh --backend ollama --url http://127.0.0.1:11434 --model qwen3-vl:2b --auto-map
+# OR Terminal 2B (Resume/append to existing semantic_map.yaml without resetting):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_vlm.sh --mode map --keyframe-dist 0.35 --keyframe-yaw-deg 20 --periodic-sec 6
 
-# Terminal 3 (Autonomous mapping — default legacy strategy with door & commit-box fixes; add --explore-strategy two_phase for MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN, or --dry-run first):
-./scripts/launch_go2_auto_map.sh
-./scripts/launch_go2_auto_map.sh --explore-strategy two_phase --furn-block-front-m 1.10
+# Terminal 3A (Autonomous mapping — default 'legacy' strategy with closed-door & doorway commit-box fixes; test with --dry-run first):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_auto_map.sh --dry-run
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_auto_map.sh
 
-# Terminal 4: Save raw + LiDAR/VLM fused maps and snap tilted corridors to Manhattan axes
-./scripts/save_go2_map.sh office enP8p1s0
-python3 scripts/align_slam_map.py --map-yaml maps/office.yaml --semantic-yaml maps/semantic_map.yaml --in-place
+# OR Terminal 3B (Two-phase autonomous mapping: MACRO_EXPLORE long corridors first -> GAP_EXPLOIT queued doorways -> LOOP_RETURN):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_auto_map.sh --explore-strategy two_phase --furn-block-front-m 1.10
+
+# Terminal 4 (When finished mapping): Save raw + LiDAR/VLM fused maps, archive run logs, and snap tilted corridors to Manhattan axes
+cd /home/unitree/go2_slam_vlm && ./scripts/save_go2_map.sh office enP8p1s0
+cd /home/unitree/go2_slam_vlm && python3 scripts/align_slam_map.py --map-yaml maps/office.yaml --semantic-yaml maps/semantic_map.yaml --in-place
 ```
-ArUco stations save to `maps/stations.yaml`, verified Qwen3-VL landmarks/doors/hazards save to `maps/semantic_map.yaml`, and `save_go2_map.sh` exports `maps/office.{pgm,yaml}`, `maps/office_fused.{pgm,yaml}`, and a timestamped run archive under `logs/saved_runs/<YYYYMMDD_HHMMSS>_office/` (`vlm_events.jsonl`, `lidar_imu_metrics.jsonl`, `explorer_events.jsonl`, `metrics_summary.{json,md}`). Unsaved/aborted runs stay ephemeral in `/tmp/go2_active_run_logs` and are discarded automatically on the next `--reset-map` / `--auto-map` run.
+- **Foxglove Studio**: Connect to `ws://<GO2_IP>:8766` (or `ws://127.0.0.1:8766` over SSH port forward) to inspect `/map`, `/go2/fused_map`, `/go2/vlm/annotated_image/compressed`, `/go2/explore/markers`, and `/go2/aruco_markers` (violet `GAP #n` pins in `two_phase` mode).
+- **Saved Outputs**: ArUco stations save to `maps/stations.yaml`, verified Qwen3-VL landmarks/doors/hazards save to `maps/semantic_map.yaml`, and `save_go2_map.sh` exports `maps/office.{pgm,yaml}`, `maps/office_fused.{pgm,yaml}`, plus a timestamped run archive under `logs/saved_runs/<YYYYMMDD_HHMMSS>_office/` (`vlm_events.jsonl`, `lidar_imu_metrics.jsonl`, `explorer_events.jsonl`, `metrics_summary.{json,md}`). Unsaved/aborted runs stay ephemeral in `/tmp/go2_active_run_logs` and are discarded automatically on the next `--reset-map` / `--auto-map` run.
+- **Safety Stop**: Press `Ctrl+C` in Terminal 3 at any time; `go2_vlm_explorer.py` immediately sends zero `/cmd_vel` before exiting.
 
 ---
 
@@ -204,13 +212,13 @@ ArUco stations save to `maps/stations.yaml`, verified Qwen3-VL landmarks/doors/h
 
 ```bash
 # Terminal 1: Launch Nav2 + Hybrid Self-Localization + EKF
-./scripts/launch_go2_nav.sh --foxglove --ekf office enP8p1s0
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_nav.sh --foxglove --ekf office enP8p1s0
 
 # Terminal 2: Launch VERI-SOMA Cognitive Agent (auto-starts CUDA Qwen3-VL-2B & auto-loads trained checkpoints)
-./scripts/launch_go2_vlm.sh --mode navigate --map-yaml maps/office.yaml
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_vlm.sh --mode navigate --map-yaml maps/office.yaml
 
 # Terminal 3: Open Interactive Operator Console (supports multi-step missions like "go to the home station and then find the nearest person and go near him", 'list', 'stop', Q&A, Situation Cards with 'a'/'o'/'h'/'hold')
-source /opt/ros/humble/setup.bash && python3 scripts/go2_vlm_cli.py
+cd /home/unitree/go2_slam_vlm && source /opt/ros/humble/setup.bash && python3 scripts/go2_vlm_cli.py
 ```
 - **Multi-Step Missions, Sequential Teleop Commands, 360° Visual Search & Lifelong Map Updates**: In `--mode navigate`, VERI-SOMA splits compound commands (e.g., `"turn left a little bit, take 2 steps, then proceed to home station and then find the nearest person and go near him"`), executes LiDAR+IMU-guarded relative teleop moves/rotations (`turn/rotate left/right`, `take N steps`, `back up`, `step left/right`) sequentially, navigates via Nav2 `NavigateToPose`, performs up to a 4-heading (`360°`) live Qwen3-VL visual search with polite standoff approach (`1.15 m` for people, `0.80 m` for objects), **persistently logs every mission/step/motion/HITL event to `logs/mission_log.jsonl`** (and staged `mission_events.jsonl`), and **continuously updates `maps/semantic_map.yaml`** on every navigation run.
 - **Human-in-the-Loop Safety**: When a planned path crosses a detected hazard (e.g., IMU-felt `slippery_floor`), VERI-SOMA pauses and emits an **Explainable Situation Card** asking the human operator to intervene: reply **`a`** / **`yes`** (approve & go via Nav2 `NavigateToPose`), **`o`** / **`safe`** (mark safe, clear hazard & go), **`h`** (confirm hazard & hold), or **`hold`**. Type **`list`** to inspect all mapped stations/landmarks or **`stop`** to cancel an active mission/Nav2 goal immediately.

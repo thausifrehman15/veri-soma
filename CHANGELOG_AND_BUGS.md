@@ -4,6 +4,39 @@
 
 ---
 
+## 2026-12-12 (15:58) — Phase A & Phase B: Inflated-Grid Dijkstra Frontier Utility, Reversible Virtual Walls, `LidarOpeningTracker`, 2-View `DOOR_VERIFY` & `ExcursionLeash`
+
+### Changes Made
+- **Costmap Isolation, Virtual Walls & Enclosed-Pocket Semantic Mask** ([vlm/semantic_map.py](file:///home/unitree/go2_slam_vlm/vlm/semantic_map.py)):
+  - Added `_mask_enclosed_semantic_pockets()` masking only tiny (`<= 6` cells) `>= 60%`-enclosed unknown pockets near semantic furniture footprints, preserving large open unexplored openings beside chairs.
+  - Updated `fuse_lidar_vlm_occupancy_grid()` to stamp `glass_suspect` and `closed` doors + explicit `virtual_walls` into output-only `/go2/fused_map` (never fed back into SLAM `/scan`).
+- **Phase A — Dijkstra Utility, Strict Blacklist Ladder & Corridor Suppression** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py)):
+  - Added `GO2_INFLATE_RADIUS_M=0.28`, `FRONTIER_MIN_CLUSTER_LEN_M=0.50`, `FRONTIER_HYSTERESIS_RATIO=1.30`, `FRONTIER_BLACKLIST_MAX_SEC=300.0`, `VISIT_COST_K=0.45`, `VISITED_BIN_CORRIDOR_SUPPRESS_COUNT=4`, `FrontierBlacklist` (`30 s -> 90 s -> map-change`, `300 s` cap), and `compute_dijkstra_cost_fields()` (`15–25 ms` on Orin NX across `100x100` to `360x160` grids).
+  - Upgraded `find_best_frontier_bearing()` with 8-connected cluster grouping (`>= 0.50 m`), inflated-grid reachability gate, `utility = gain / (path_cost + revisit_cost)` + `30%` hysteresis, strict blacklist exclusion, and removed straight-line fallback on BFS failure in `_frontier_tick()`.
+  - Updated `forward_is_visited` in `_control_tick()` to suppress corridor cruising when forward `1.6 m`/`2.8 m` bins have `visit_counts >= 4`.
+- **Phase B — `LidarOpeningTracker`, `DoorJobManager`, Scan-to-Map Health & `ExcursionLeash`** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py)):
+  - Added `compute_scan_to_map_consistency()` (`>= 0.55` scan-to-map endpoint alignment), `LidarOpeningTracker` (`0.6–1.5 m` co-linear wall gaps over `>= 4` low-yaw scans), `DoorJobManager` (fusion table, virtual-wall unstamp only after fresh VLM `open` + LiDAR clearance, 2-view `DOOR_VERIFY` gate for first crossings / `glass` / `unknown` / erratic returns, local LiDAR threshold clearance independent of inflated global grid), `ExcursionLeash` (`20 m` path, `150 s` room time, global return margin, `/lf/lowstate` BMS `soc <= 20%`, recovery limit), and `--door-classify-only` (Phase B.1 detection/classification without crossing).
+- **15 Acceptance Tests** ([tests/test_go2_vlm_imu.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_vlm_imu.py)):
+  - Added `Section10AcceptanceTests` (`test_acc_01` through `test_acc_15`).
+
+### Verification
+- **Orin NX Dijkstra Benchmark**: `100x100` (`0.2m` eff) = `25.34 ms`, `200x120` (`0.3m` eff) = `15.81 ms`, `360x160` (`0.4m` eff) = `23.05 ms`.
+- **Dec 12 Offline Replay (`/tmp/go2_active_run_logs` at `t=170 s` and `t=300 s`)**: Sealed outer wall returns local reachable frontiers instead of ping-ponging across the building.
+- `python3 -m py_compile vlm/semantic_map.py ros2_rviz/go2_vlm_explorer.py tests/test_go2_vlm_imu.py`: **PASS**.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **191/191 OK** (`9.965 s`, `0` failures, `0` skipped).
+
+---
+
+## 2026-12-12 (14:24) — Update `README.md` Run Instructions (Single-Line Terminal 1–4 Mapping & Navigation Commands)
+
+### Changes Made
+- Updated [README.md](file:///home/unitree/go2_slam_vlm/README.md#L179-L216) Stage 1 and Stage 2 quick-start blocks with explicit single-line copy-pasteable `cd /home/unitree/go2_slam_vlm && ...` commands covering SLAM + Foxglove (`:8766`), VLM `--auto-map` vs. map-append mode, autonomous explorer (`--dry-run`, `legacy` default, `--explore-strategy two_phase`), `save_go2_map.sh` + `align_slam_map.py`, and Stage 2 Nav2 + interactive CLI.
+
+### Verification
+- Documentation-only update; verified all referenced script paths and CLI flags exist in `scripts/` and `ros2_rviz/go2_vlm_explorer.py`.
+
+---
+
 ## 2026-12-11 (18:20) — Fix Doorway-Threshold 1-Tick `gap=None` Flicker Triggering Latched `CORRIDOR_UTURN`
 
 ### Bugs Found & Root Causes

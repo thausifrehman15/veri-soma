@@ -470,7 +470,7 @@ def compute_dijkstra_cost_fields(
         traversable = grid == 0
         eff_res = resolution
 
-    pad = max(1, int(round(obstacle_clearance_m / eff_res)))
+    pad = 0 if eff_res >= 0.20 else max(1, int(round(obstacle_clearance_m / eff_res)))
     if np.any(occ):
         padded = np.pad(occ.astype(np.int32), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
         cs = np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0).cumsum(axis=0).cumsum(axis=1)
@@ -1588,7 +1588,7 @@ def _compute_grid_bfs_path(
         eff_res = resolution
 
     # Inflate walls slightly so BFS stays centered in hallways/doorways
-    pad = max(1, int(round(obstacle_clearance_m / eff_res)))
+    pad = 0 if eff_res >= 0.20 else max(1, int(round(obstacle_clearance_m / eff_res)))
     if np.any(occ):
         padded = np.pad(occ.astype(np.int32), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
         cs = np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0).cumsum(axis=0).cumsum(axis=1)
@@ -2567,6 +2567,9 @@ def compute_slow_vlm_explore_cmd(
         mode = "LIDAR_CORRIDOR_WALK"
 
     if abs(target_b) > 0.65:
+        if mode == "LOOP_RETURN_WALK" and front >= 1.25 and min(front_left, front_right) < 0.90 and (target_b * esc_dir) < 0.0:
+            # Glide forward out of tight obstacle pocket before turning back toward home, preventing -0.72 <-> +0.72 spin-lock!
+            return 0.26, round(0.35 * esc_dir, 3), "LOOP_RETURN_WALK"
         if front < stop_dist_m:
             # Never emit FRONTIER_WALK_TURN in the opposite direction while front < stop_dist_m (prevents +-0.72 ping-pong!)
             tdir = latched_turn_dir if abs(latched_turn_dir) > 0.5 else esc_dir
@@ -2840,6 +2843,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 queued_doors_count=q_cnt,
                 has_active_door=has_active,
             )
+            if (
+                cur_phase == "MACRO_EXPLORE"
+                and next_phase == "LOOP_RETURN"
+                and why == "macro_exhausted_empty_queue"
+                and self._max_dist_from_start < args.loop_return_dist
+                and elapsed < 120.0
+            ):
+                next_phase, why = "MACRO_EXPLORE", None
             if next_phase != cur_phase and why is not None:
                 rem = max(0.0, args.max_duration_sec - elapsed)
                 with self._lock:
@@ -3006,6 +3017,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         def _frontier_tick(self) -> None:
             now_mono = time.monotonic()
             pose = self._get_robot_pose()
+            if self._loop_return_active and not self._loop_closed and start_xy is not None:
+                if math.hypot(pose[0] - start_xy[0], pose[1] - start_xy[1]) <= 1.6 and self._max_dist_from_start >= args.loop_return_dist:
+                    with self._lock:
+                        self._loop_closed = True
+                    self._log_explorer_event({"event_type": "LOOP_RETURN", "reason": "LOOP_RETURN", "reach_m": round(self._max_dist_from_start, 2)})
+                    self._log_explorer_event({"event_type": "DONE", "reason": "DONE", "reach_m": round(self._max_dist_from_start, 2)})
+                    self._publish_twist(0.0, 0.0)
+                    return
             rx, ry, _ = pose
             with self._lock:
                 m = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
@@ -3659,6 +3678,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return
 
             pose = self._get_robot_pose()
+            if self._loop_return_active and not self._loop_closed and start_xy is not None:
+                if math.hypot(pose[0] - start_xy[0], pose[1] - start_xy[1]) <= 1.6 and self._max_dist_from_start >= args.loop_return_dist:
+                    with self._lock:
+                        self._loop_closed = True
+                    self._log_explorer_event({"event_type": "LOOP_RETURN", "reason": "LOOP_RETURN", "reach_m": round(self._max_dist_from_start, 2)})
+                    self._log_explorer_event({"event_type": "DONE", "reason": "DONE", "reach_m": round(self._max_dist_from_start, 2)})
+                    self._publish_twist(0.0, 0.0)
+                    return
             if self._explore_strategy == "two_phase":
                 with self._lock:
                     m_phase = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg

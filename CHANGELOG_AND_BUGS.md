@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-12 (16:18) — Fix Coarse-Grid Over-Inflation Pinch, Premature `LOOP_RETURN`, and `LOOP_RETURN_WALK_TURN` Spin-Lock
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| `NO_FRONTIER` fired at `t=41.7 s` (`reach=6.44 m`) and triggered `LOOP_RETURN`, followed by Go2 spinning `-0.72 <-> +0.72 rad/s` in place for 3 minutes (`LOOP_RETURN_WALK_TURN` vs. `LIDAR_AVOID_TURN`). | 1) On `0.20–0.40 m` downsampled Dijkstra/BFS grids, `pad = max(1, ...)` added another `0.20–0.40 m` around every 1-pixel chair leg, pinching corridors shut.<br>2) `LOOP_RETURN_WALK_TURN` turned `-0.72` straight back into the obstacle `LIDAR_AVOID_TURN` (`+0.72`) had just cleared.<br>3) `_loop_closed` was never set when Go2 returned within `1.6 m` of `start_xy`. | 1) Set `pad = 0` when `eff_res >= 0.20 m` in `compute_dijkstra_cost_fields()` and `_compute_grid_bfs_path()`, and guarded premature `macro_exhausted_empty_queue` before `loop_return_dist` / `120 s`.<br>2) Added forward escape glide in `compute_slow_vlm_explore_cmd()` when `LOOP_RETURN_WALK` opposes `esc_dir` near tight obstacles.<br>3) Set `_loop_closed = True` and logged `LOOP_RETURN`/`DONE` when returning within `1.6 m` of `start_xy` in [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py). |
+
+### Verification
+- `python3 -m py_compile ros2_rviz/go2_vlm_explorer.py`: **PASS**.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_go2_vlm_imu.py'`: **56/56 OK**.
+
+---
+
 ## 2026-12-12 (16:04) — Fix Nested `threading.Lock` Deadlock in `_frontier_tick()`
 
 ### Bugs Found & Root Causes

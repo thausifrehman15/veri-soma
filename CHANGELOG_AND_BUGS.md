@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-12 (16:20) — Fix `NameError: start_xy` in `_frontier_tick()` & Cap Coarse Dijkstra Step at `0.20 m`
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| `NameError: name 'start_xy' is not defined` crashed `_frontier_tick()` when `LOOP_RETURN` activated at `reach=10.1 m`; also `frontier=none` persisted during `0–55 s` on `0.05 m` SLAM maps. | 1) The `_loop_closed` check referenced `start_xy` inside `_frontier_tick()` instead of `self._start_xy`.<br>2) On large `0.05 m` `/map` grids, `step` grew to `7` (`0.35 m` blocks) with `np.any(sub >= 50)`, causing single 1-pixel noise specks to seal corridors in Dijkstra. | 1) Fixed `_frontier_tick()` to read `self._start_xy` under `self._lock`.<br>2) Capped `compute_dijkstra_cost_fields()` `eff_res <= 0.20 m` and required `occ_frac >= 0.15` when `step >= 3` in [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py). |
+
+### Verification
+- `python3 -m py_compile ros2_rviz/go2_vlm_explorer.py`: **PASS**.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_go2_vlm_imu.py'`: **56/56 OK**.
+
+---
+
 ## 2026-12-12 (16:18) — Fix Coarse-Grid Over-Inflation Pinch, Premature `LOOP_RETURN`, and `LOOP_RETURN_WALK_TURN` Spin-Lock
 
 ### Bugs Found & Root Causes

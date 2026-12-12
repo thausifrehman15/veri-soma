@@ -452,7 +452,8 @@ def compute_dijkstra_cost_fields(
         return None
 
     total_cells = width * height
-    step = max(1, int(math.ceil(math.sqrt(float(total_cells) / 3600.0))))
+    max_step = max(1, int(round(0.20 / resolution)))
+    step = min(max_step, max(1, int(math.ceil(math.sqrt(float(total_cells) / 3600.0)))))
 
     grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
     if step > 1:
@@ -460,7 +461,8 @@ def compute_dijkstra_cost_fields(
         if hc < 3 or wc < 3:
             return None
         sub = grid[: hc * step, : wc * step].reshape(hc, step, wc, step)
-        occ = np.any(sub >= 50, axis=(1, 3))
+        occ_frac = np.mean(sub >= 50, axis=(1, 3))
+        occ = occ_frac >= (0.15 if step >= 3 else 0.01)
         traversable = (~occ) & np.any(sub == 0, axis=(1, 3))
         eff_res = resolution * step
         sc, sr = min(wc - 1, sc // step), min(hc - 1, sr // step)
@@ -3017,12 +3019,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         def _frontier_tick(self) -> None:
             now_mono = time.monotonic()
             pose = self._get_robot_pose()
-            if self._loop_return_active and not self._loop_closed and start_xy is not None:
-                if math.hypot(pose[0] - start_xy[0], pose[1] - start_xy[1]) <= 1.6 and self._max_dist_from_start >= args.loop_return_dist:
+            with self._lock:
+                s_xy = self._start_xy
+                max_d_s = self._max_dist_from_start
+                loop_ret_now = self._loop_return_active
+                loop_cls_now = self._loop_closed
+            if loop_ret_now and not loop_cls_now and s_xy is not None:
+                if math.hypot(pose[0] - s_xy[0], pose[1] - s_xy[1]) <= 1.6 and max_d_s >= args.loop_return_dist:
                     with self._lock:
                         self._loop_closed = True
-                    self._log_explorer_event({"event_type": "LOOP_RETURN", "reason": "LOOP_RETURN", "reach_m": round(self._max_dist_from_start, 2)})
-                    self._log_explorer_event({"event_type": "DONE", "reason": "DONE", "reach_m": round(self._max_dist_from_start, 2)})
+                    self._log_explorer_event({"event_type": "LOOP_RETURN", "reason": "LOOP_RETURN", "reach_m": round(max_d_s, 2)})
+                    self._log_explorer_event({"event_type": "DONE", "reason": "DONE", "reach_m": round(max_d_s, 2)})
                     self._publish_twist(0.0, 0.0)
                     return
             rx, ry, _ = pose

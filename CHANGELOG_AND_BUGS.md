@@ -4,6 +4,38 @@
 
 ---
 
+## 2026-12-14 (16:50) — Unified Planning Grid, Map-Aware Far-LiDAR Exploration, Deadlock-Free 2-View `DoorVerifyController`, Unconditional `LOOP_RETURN` Closure & Default `two_phase`
+
+### Changes Made
+- **Unified Planning Grid & Direct Dijkstra Waypoints** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py)):
+  - Added `_build_planning_grid()` (`eff_res <= 0.20 m`, `<= 5000` cells, despeckled `occ_frac >= 0.15` for `step >= 3`, `<= 0.20 m` clearance) shared by both `compute_dijkstra_cost_fields()` and `_compute_grid_bfs_path()`, plus `extract_dijkstra_lookahead_waypoint()` and `find_best_frontier_bearing(..., return_waypoint=True)`.
+- **Map-Aware Far-LiDAR Rays & `40 m` Outward `T1..Tk` Frontier Push** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py)):
+  - Upgraded `find_longest_clear_lidar_bearing()` (`6°` steps across `±150°`, `min_cone_clearance_m = 1.20 m`) to project `2–10 m` LiDAR rays onto `/go2/fused_map` + `T1..Tk`, boosting rays entering `-1` unknown / uncovered space and applying `-8.0` penalty to rays pointing back down already-mapped corridors.
+  - Raised `find_best_frontier_bearing()` `max_dist_m` to `40.0 m`, added `T1..Tk` outward-reach bonus `(1 + 0.20 * min(dist_from_nearest_T, 8.0))`, and tightened covered-region dwell escape to `12 s` in `1.8 m`.
+- **Dual-Source Side-Door Discovery & Deadlock-Free 2-View `DoorVerifyController`** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py)):
+  - Extended `extract_vlm_guidance()` with structured `front_door_state`, `front_door_material`, and `front_door_conf`.
+  - Added `DoorVerifyController` (`APPROACH_STAGING -> ALIGN_HEADING -> WAIT_VIEW_1 -> SHIFT_VIEW_2 -> WAIT_VIEW_2 -> PASS | REJECT`), reading strictly fresh `vlm_seq > await_seq_target`, checking `compute_scan_to_map_consistency() >= 0.55` + live local LiDAR clearance + `DoorJobManager.evaluate_door_verify_gate()`, and stamping `GLASS_CLOSED`/`CLOSED_DOOR` virtual walls on rejection without ever wedging `_state = "AWAIT_VLM"`.
+  - Upgraded `_enqueue_visible_open_doors()` and `_frontier_tick()` to queue side doorways from VLM `known_open_doors`, wall-fitted `LidarOpeningTracker` candidates, and `find_unvisited_lidar_doorways()` perimeter wall-breaks (filtered by `unknown_beyond >= 0.25`, `>= 2.2 m` outside `T1..Tk`, and valid unified-grid BFS staging path).
+- **Unconditional `LOOP_RETURN` Closure & Default `two_phase`** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py)):
+  - Added `should_close_loop_return()` removing the `max_dist >= loop_return_dist` gate from arrival closure within `1.6 m` of `start_xy`, and promoted `--explore-strategy` default from `"legacy"` to `"two_phase"` (`"legacy"` remains available via explicit flag).
+- **Unit Tests & Documentation** ([tests/test_go2_vlm_imu.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_vlm_imu.py), [README.md](file:///home/unitree/go2_slam_vlm/README.md)):
+  - Updated `test_legacy_strategy_parity_keeps_fixes_without_deferral` and added 5 new tests (`test_far_lidar_bearing_prefers_unexplored_map_over_already_mapped_corridor`, `test_unified_planning_grid_zero_finder_follower_mismatch_on_005m_map`, `test_loop_return_closes_unconditionally_at_start_even_below_loop_return_dist`, `test_frontier_t_disc_outward_push_and_40m_max_dist`, `test_door_verify_controller_two_views_fresh_vlm_no_deadlock_and_reject_closed`).
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Real saved `0.05 m` office maps (`office`, `office_v2`, `office_v3`) suffered **17/18 (`94.4%`)** frontier rejections, triggering false `NO_FRONTIER` and premature return/stalling. | `find_best_frontier_bearing()` used Dijkstra on `step=4, pad=0` (despeckled) while `_frontier_tick()`'s `compute_grid_bfs_next_waypoint()` used `step=2, pad=3` (`0.30 m` dilation on raw single-pixel speckles), pinching narrow corridors shut and blacklisting valid frontiers. | Unified both planners onto `_build_planning_grid()` and extracted lookahead waypoints directly from the Dijkstra parent tree (`extract_dijkstra_lookahead_waypoint`), raising real-map match from `1/18` (`5.6%`) to **`18/18` (`100.0%`)**. |
+| Dec 12 `16:45` `two_phase` run returned to `0.46 m` from start (`reach = 5.63 m`) and spun in place for 5 minutes instead of closing the loop. | Both `_loop_closed` checks required `max_dist_from_start >= args.loop_return_dist (18.0 m)` even after `LOOP_RETURN` had already been activated. | Replaced both arrival checks with `should_close_loop_return()` (`dist <= 1.6 m` once `_loop_return_active` is `True`). |
+| Unverified side-door `needs_vlm_verify` staging could deadlock in `AWAIT_VLM` or evaluate stale pre-turn VLM frames. | The old `needs_vlm_verify` block checked stale `vlm_g` before requesting `__EXPLORE_SCAN__` and returned before the `AWAIT_VLM` completion handler (`vlm_seq > await_seq_target`). | Replaced with `DoorVerifyController`, which publishes `__EXPLORE_SCAN__` directly and strictly waits for `vlm_seq > await_seq_target` across 1–2 views without touching `_state = "AWAIT_VLM"`. |
+| Side map wall-breaks from `find_unvisited_lidar_doorways()` used dict key `"width_m"`, not `"gap_width_m"`. | Key name mismatch caught during offline real-map verification. | Read `map_door.get("width_m", 0.95)` in `_enqueue_visible_open_doors()`. |
+
+### Verification
+- **Real Saved Office Maps Offline Replay (`maps/office.pgm`, `office_v2.pgm`, `office_v3.pgm`)**: **`18/18` (`100.0%`)** direct Dijkstra waypoint and BFS match (up from `1/18`), plus real perimeter doorways detected on all 3 maps (`1.25 m`, `0.80 m`, `0.95 m`, `35–61%` unknown beyond, `1.45–2.77 m` valid BFS staging paths).
+- `python3 -m py_compile ros2_rviz/go2_vlm_explorer.py tests/test_go2_vlm_imu.py`: **PASS**.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **198/198 OK** (`16.993 s`, `0` failures, `0` skipped).
+
+---
+
 ## 2026-12-12 (16:38) — Wire LiDAR `DOOR_CANDIDATE`s with Missing Map (`-1`) Into `GAP_EXPLOIT` Staging & VLM Verification
 
 ### Bugs Found & Root Causes

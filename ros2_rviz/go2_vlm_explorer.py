@@ -424,6 +424,102 @@ class FrontierBlacklist:
         return False
 
 
+def _build_planning_grid(
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    *,
+    obstacle_clearance_m: float = 0.20,
+) -> Optional[Tuple[np.ndarray, int, int, float, int, float, float]]:
+    """Build ONE unified inflated traversability grid shared by Dijkstra, BFS, and frontier scoring.
+
+    Guarantees 0% finder-vs-follower mismatch between find_best_frontier_bearing() and
+    compute_grid_bfs_next_waypoint() / compute_grid_bfs_path_length().
+    Returns (safe_trav, hc, wc, eff_res, step, ox, oy) or None.
+    """
+    if width < 4 or height < 4 or resolution <= 0.0 or len(grid_data) < width * height:
+        return None
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+    total_cells = width * height
+    max_step = max(1, int(round(0.20 / resolution)))
+    step = min(max_step, max(1, int(math.ceil(math.sqrt(float(total_cells) / 5000.0)))))
+
+    grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
+    if step > 1:
+        hc, wc = height // step, width // step
+        if hc < 3 or wc < 3:
+            return None
+        sub = grid[: hc * step, : wc * step].reshape(hc, step, wc, step)
+        occ_frac = np.mean(sub >= 50, axis=(1, 3))
+        occ = occ_frac >= (0.15 if step >= 3 else 0.01)
+        traversable = (~occ) & np.any(sub == 0, axis=(1, 3))
+        eff_res = resolution * step
+    else:
+        hc, wc = height, width
+        occ = grid >= 50
+        traversable = grid == 0
+        eff_res = resolution
+
+    # Exact physical clearance (<= 0.20m) so 0.75m doorways & 0.90m corridors never pinch shut
+    eff_clear = min(float(obstacle_clearance_m), 0.20)
+    pad = 0 if eff_res >= 0.18 else max(1, int(round(eff_clear / eff_res)))
+    if pad > 0 and np.any(occ):
+        padded = np.pad(occ.astype(np.int32), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
+        cs = np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0).cumsum(axis=0).cumsum(axis=1)
+        win = 2 * pad + 1
+        occ_near = (cs[win:, win:] - cs[:-win, win:] - cs[win:, :-win] + cs[:-win, :-win]) > 0
+        safe_trav = traversable & (~occ_near)
+    else:
+        safe_trav = traversable.copy()
+
+    return safe_trav, hc, wc, float(eff_res), int(step), ox, oy
+
+
+def extract_dijkstra_lookahead_waypoint(
+    parent_r: np.ndarray,
+    parent_c: np.ndarray,
+    start_rc: Tuple[int, int],
+    goal_rc: Tuple[int, int],
+    eff_res: float,
+    ox: float,
+    oy: float,
+    start_xy: Tuple[float, float],
+    *,
+    lookahead_m: float = 1.6,
+) -> Optional[Tuple[float, float]]:
+    """Trace back a wall-free lookahead waypoint directly from Dijkstra parent pointers."""
+    path: List[Tuple[int, int]] = []
+    r, c = int(goal_rc[0]), int(goal_rc[1])
+    sr, sc = int(start_rc[0]), int(start_rc[1])
+    max_steps = int(parent_r.size) + 2
+    steps = 0
+    while steps < max_steps:
+        path.append((r, c))
+        if r == sr and c == sc:
+            break
+        pr, pc = int(parent_r[r, c]), int(parent_c[r, c])
+        if pr < 0 or pc < 0:
+            return None
+        r, c = pr, pc
+        steps += 1
+    else:
+        return None
+    path.reverse()
+    if len(path) < 2:
+        wx = ox + (goal_rc[1] + 0.5) * eff_res
+        wy = oy + (goal_rc[0] + 0.5) * eff_res
+        return round(wx, 2), round(wy, 2)
+    for pr, pc in path[1:]:
+        wx = ox + (pc + 0.5) * eff_res
+        wy = oy + (pr + 0.5) * eff_res
+        if math.hypot(wx - float(start_xy[0]), wy - float(start_xy[1])) >= float(lookahead_m):
+            return round(wx, 2), round(wy, 2)
+    pr, pc = path[-1]
+    return round(ox + (pc + 0.5) * eff_res, 2), round(oy + (pr + 0.5) * eff_res, 2)
+
+
 def compute_dijkstra_cost_fields(
     grid_data: Sequence[int],
     width: int,
@@ -436,51 +532,26 @@ def compute_dijkstra_cost_fields(
     bin_size_m: float = 1.0,
     visit_cost_k: float = VISIT_COST_K,
     obstacle_clearance_m: float = GO2_INFLATE_RADIUS_M,
-) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, float, float, float]]:
-    """Single-source cost-weighted Dijkstra on the robot-inflated occupancy grid.
+    return_parents: bool = False,
+) -> Optional[Tuple[Any, ...]]:
+    """Single-source cost-weighted Dijkstra on the unified inflated occupancy grid.
 
     Step cost = step_len_m * (1.0 + visit_cost_k * cell_visit_count), so paths genuinely prefer
-    clean unvisited corridors over heavily revisited hallways. Auto-downsamples to <=12k cells.
-    Returns (total_cost, bfs_dist_m, revisit_cost, eff_res, ox, oy) with inf for unreachable cells.
+    clean unvisited corridors over heavily revisited hallways.
+    Returns (total_cost, bfs_dist_m, revisit_cost, eff_res, ox, oy[, parent_r, parent_c, (sr, sc)]).
     """
-    if width < 4 or height < 4 or resolution <= 0.0 or len(grid_data) < width * height:
+    pg = _build_planning_grid(
+        grid_data, width, height, resolution, origin_xy, obstacle_clearance_m=obstacle_clearance_m
+    )
+    if pg is None:
         return None
-    ox, oy = float(origin_xy[0]), float(origin_xy[1])
-    sc = int(math.floor((float(start_xy[0]) - ox) / resolution))
-    sr = int(math.floor((float(start_xy[1]) - oy) / resolution))
-    if not (0 <= sc < width and 0 <= sr < height):
+    safe_trav, hc, wc, eff_res, step, ox, oy = pg
+    sc_raw = int(math.floor((float(start_xy[0]) - ox) / resolution))
+    sr_raw = int(math.floor((float(start_xy[1]) - oy) / resolution))
+    if not (0 <= sc_raw < width and 0 <= sr_raw < height):
         return None
-
-    total_cells = width * height
-    max_step = max(1, int(round(0.20 / resolution)))
-    step = min(max_step, max(1, int(math.ceil(math.sqrt(float(total_cells) / 3600.0)))))
-
-    grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
-    if step > 1:
-        hc, wc = height // step, width // step
-        if hc < 3 or wc < 3:
-            return None
-        sub = grid[: hc * step, : wc * step].reshape(hc, step, wc, step)
-        occ_frac = np.mean(sub >= 50, axis=(1, 3))
-        occ = occ_frac >= (0.15 if step >= 3 else 0.01)
-        traversable = (~occ) & np.any(sub == 0, axis=(1, 3))
-        eff_res = resolution * step
-        sc, sr = min(wc - 1, sc // step), min(hc - 1, sr // step)
-    else:
-        hc, wc = height, width
-        occ = grid >= 50
-        traversable = grid == 0
-        eff_res = resolution
-
-    pad = 0 if eff_res >= 0.20 else max(1, int(round(obstacle_clearance_m / eff_res)))
-    if np.any(occ):
-        padded = np.pad(occ.astype(np.int32), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
-        cs = np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0).cumsum(axis=0).cumsum(axis=1)
-        win = 2 * pad + 1
-        occ_near = (cs[win:, win:] - cs[:-win, win:] - cs[win:, :-win] + cs[:-win, :-win]) > 0
-        safe_trav = traversable & (~occ_near)
-    else:
-        safe_trav = traversable
+    sc = min(wc - 1, sc_raw // step) if step > 1 else sc_raw
+    sr = min(hc - 1, sr_raw // step) if step > 1 else sr_raw
 
     safe_trav[max(0, sr - 1) : min(hc, sr + 2), max(0, sc - 1) : min(wc, sc + 2)] = True
 
@@ -500,6 +571,8 @@ def compute_dijkstra_cost_fields(
     total_cost = np.full((hc, wc), np.inf, dtype=np.float64)
     bfs_dist = np.full((hc, wc), np.inf, dtype=np.float64)
     revisit_cost = np.full((hc, wc), np.inf, dtype=np.float64)
+    parent_r = np.full((hc, wc), -1, dtype=np.int32)
+    parent_c = np.full((hc, wc), -1, dtype=np.int32)
     total_cost[sr, sc] = 0.0
     bfs_dist[sr, sc] = 0.0
     revisit_cost[sr, sc] = 0.0
@@ -527,8 +600,12 @@ def compute_dijkstra_cost_fields(
                     total_cost[nr, nc] = nc_tot
                     bfs_dist[nr, nc] = nd
                     revisit_cost[nr, nc] = nrev
+                    parent_r[nr, nc] = r
+                    parent_c[nr, nc] = c
                     heapq.heappush(pq, (nc_tot, nr, nc))
 
+    if return_parents:
+        return total_cost, bfs_dist, revisit_cost, eff_res, ox, oy, parent_r, parent_c, (sr, sc)
     return total_cost, bfs_dist, revisit_cost, eff_res, ox, oy
 
 
@@ -865,6 +942,257 @@ class DoorJobManager:
                 return "UNVERIFIABLE", "max_verify_views_exceeded"
             return "NEED_ANOTHER_VIEW", "require_two_views"
         return "PASS", "verified_open"
+
+
+def should_close_loop_return(
+    loop_return_active: bool,
+    loop_closed: bool,
+    pose_xy: Tuple[float, float],
+    start_xy: Optional[Tuple[float, float]],
+    *,
+    close_radius_m: float = 1.6,
+) -> bool:
+    """Close LOOP_RETURN unconditionally once Go2 reaches within close_radius_m of start_xy."""
+    if not loop_return_active or loop_closed or start_xy is None:
+        return False
+    return math.hypot(float(pose_xy[0]) - float(start_xy[0]), float(pose_xy[1]) - float(start_xy[1])) <= float(close_radius_m)
+
+
+class DoorVerifyController:
+    """Deadlock-free 2-view staging verification controller for side/unverified doorways.
+
+    Lifecycle: APPROACH_STAGING -> ALIGN_HEADING -> WAIT_VIEW_1 -> SHIFT_VIEW_2 -> WAIT_VIEW_2 -> PASS | REJECT.
+    Reads strictly fresh VLM frames (vlm_seq > await_seq_target), checks scan-to-map localization consistency,
+    live local LiDAR gap clearance, and DoorJobManager.evaluate_door_verify_gate().
+    """
+
+    def __init__(self, *, staging_tol_m: float = 0.65, view2_shift_deg: float = 12.0) -> None:
+        self.staging_tol_m = float(staging_tol_m)
+        self.view2_shift_rad = math.radians(float(view2_shift_deg))
+        self.reset()
+
+    def reset(self) -> None:
+        self.active_door_key: Optional[Tuple[int, int]] = None
+        self.phase: str = "IDLE"
+        self.views: List[Dict[str, Any]] = []
+        self.await_seq_target: int = 0
+        self.wait_start_mono: float = 0.0
+        self.view2_target_yaw: float = 0.0
+
+    def step(
+        self,
+        door: Dict[str, Any],
+        pose: Tuple[float, float, float],
+        now_mono: float,
+        *,
+        vlm_seq: int,
+        vlm_guidance: Dict[str, Any],
+        doorway_gap: Optional[Dict[str, Any]],
+        scan_consistency: float = 1.0,
+        loc_healthy: bool = True,
+        vlm_available: bool = True,
+        vlm_wait_timeout_sec: float = 9.0,
+        hard_safety_trigger: str = "",
+    ) -> Dict[str, Any]:
+        if hard_safety_trigger:
+            return {
+                "status": "DEFER",
+                "cmd": (0.0, 0.0),
+                "reason": f"safety:{hard_safety_trigger}",
+                "stamp_virtual_wall": False,
+                "virtual_wall_kind": "",
+            }
+
+        d_xy = tuple(door["door_xy"])
+        d_key = (int(round(float(d_xy[0]) * 10.0)), int(round(float(d_xy[1]) * 10.0)))
+        if self.active_door_key != d_key or self.phase == "IDLE":
+            self.reset()
+            self.active_door_key = d_key
+            self.phase = "APPROACH_STAGING"
+
+        rx, ry, ryaw = float(pose[0]), float(pose[1]), float(pose[2])
+        app_xy = door.get("approach_xy") or d_xy
+        d_app = math.hypot(float(app_xy[0]) - rx, float(app_xy[1]) - ry)
+
+        if self.phase == "APPROACH_STAGING":
+            if d_app > self.staging_tol_m:
+                return {
+                    "status": "APPROACHING",
+                    "cmd": None,
+                    "reason": "DOOR_VERIFY_APPROACH",
+                    "stamp_virtual_wall": False,
+                    "virtual_wall_kind": "",
+                }
+            self.phase = "ALIGN_HEADING"
+
+        door_yaw = math.atan2(float(d_xy[1]) - ry, float(d_xy[0]) - rx)
+        if self.phase == "ALIGN_HEADING":
+            face_err = _wrap_pi(door_yaw - ryaw)
+            if abs(face_err) > 0.22:
+                return {
+                    "status": "ALIGNING",
+                    "cmd": (0.0, round(math.copysign(0.55, face_err), 3)),
+                    "reason": "DOOR_VERIFY_ALIGN",
+                    "stamp_virtual_wall": False,
+                    "virtual_wall_kind": "",
+                }
+            self.phase = "WAIT_VIEW_1"
+            self.await_seq_target = int(vlm_seq)
+            self.wait_start_mono = float(now_mono)
+            return {
+                "status": "REQUEST_VLM",
+                "cmd": (0.0, 0.0),
+                "reason": "DOOR_VERIFY_WAIT_1",
+                "stamp_virtual_wall": False,
+                "virtual_wall_kind": "",
+            }
+
+        if self.phase == "SHIFT_VIEW_2":
+            shift_err = _wrap_pi(self.view2_target_yaw - ryaw)
+            if abs(shift_err) > 0.12:
+                return {
+                    "status": "SHIFTING_VIEW_2",
+                    "cmd": (0.0, round(math.copysign(0.45, shift_err), 3)),
+                    "reason": "DOOR_VERIFY_SHIFT_2",
+                    "stamp_virtual_wall": False,
+                    "virtual_wall_kind": "",
+                }
+            self.phase = "WAIT_VIEW_2"
+            self.await_seq_target = int(vlm_seq)
+            self.wait_start_mono = float(now_mono)
+            return {
+                "status": "REQUEST_VLM",
+                "cmd": (0.0, 0.0),
+                "reason": "DOOR_VERIFY_WAIT_2",
+                "stamp_virtual_wall": False,
+                "virtual_wall_kind": "",
+            }
+
+        if self.phase in ("WAIT_VIEW_1", "WAIT_VIEW_2"):
+            wait_reason = "DOOR_VERIFY_WAIT_1" if self.phase == "WAIT_VIEW_1" else "DOOR_VERIFY_WAIT_2"
+            if int(vlm_seq) <= self.await_seq_target:
+                if (float(now_mono) - self.wait_start_mono) >= float(vlm_wait_timeout_sec):
+                    self.reset()
+                    return {
+                        "status": "DEFER",
+                        "cmd": (0.0, 0.0),
+                        "reason": "vlm_timeout",
+                        "stamp_virtual_wall": False,
+                        "virtual_wall_kind": "",
+                    }
+                return {
+                    "status": "WAITING_VLM",
+                    "cmd": (0.0, 0.0),
+                    "reason": wait_reason,
+                    "stamp_virtual_wall": False,
+                    "virtual_wall_kind": "",
+                }
+
+            # Strictly fresh VLM reply received (vlm_seq > await_seq_target)!
+            st = str(vlm_guidance.get("front_door_state", "unknown")).strip().lower()
+            mat = str(vlm_guidance.get("front_door_material", "unknown")).strip().lower()
+            conf = float(vlm_guidance.get("front_door_conf", 0.0))
+            if vlm_guidance.get("glass_door_ahead"):
+                mat = "glass"
+                if st == "unknown":
+                    st = "closed"
+            if vlm_guidance.get("closed_door_ahead") and st == "unknown":
+                st = "closed"
+            if (
+                st == "unknown"
+                and vlm_guidance.get("open_door_bearing_rad") is not None
+                and abs(float(vlm_guidance["open_door_bearing_rad"])) <= 0.45
+            ):
+                st = "open"
+                mat = "solid" if mat == "unknown" else mat
+                conf = max(conf, 0.85)
+            self.views.append(
+                {
+                    "state": st,
+                    "material": mat,
+                    "confidence": conf,
+                    "hazard": bool(vlm_guidance.get("hazard_stop")),
+                }
+            )
+
+            local_clear = bool(
+                doorway_gap
+                and doorway_gap.get("gap_found")
+                and float(doorway_gap.get("gap_width_m", 0.0)) >= GO2_MIN_DOOR_WIDTH_M
+                and not doorway_gap.get("front_bumper_blocked")
+            )
+            fwd_depth = float(doorway_gap.get("narrow_front_m", 0.0)) if doorway_gap else 0.0
+            job_meta = {
+                "material": door.get("material", mat if mat != "unknown" else "unknown"),
+                "crossed_before": bool(door.get("crossed_before", False)),
+                "glass_suspect": bool(door.get("glass_suspect", mat == "glass")),
+            }
+            decision, gate_reason = DoorJobManager.evaluate_door_verify_gate(
+                job_meta,
+                self.views,
+                loc_healthy=loc_healthy,
+                scan_consistency=scan_consistency,
+                local_lidar_clear=local_clear,
+                forward_room_depth_m=fwd_depth,
+                vlm_available=vlm_available,
+            )
+            if decision == "PASS":
+                self.reset()
+                return {
+                    "status": "PASS",
+                    "cmd": None,
+                    "reason": gate_reason,
+                    "stamp_virtual_wall": False,
+                    "virtual_wall_kind": "",
+                }
+            if decision == "NEED_ANOTHER_VIEW":
+                self.view2_target_yaw = _wrap_pi(door_yaw + self.view2_shift_rad)
+                self.phase = "SHIFT_VIEW_2"
+                return {
+                    "status": "SHIFTING_VIEW_2",
+                    "cmd": (0.0, 0.45),
+                    "reason": "DOOR_VERIFY_SHIFT_2",
+                    "stamp_virtual_wall": False,
+                    "virtual_wall_kind": "",
+                }
+            if decision == "HOLD_RELOCALIZE":
+                self.reset()
+                return {
+                    "status": "HOLD_RELOCALIZE",
+                    "cmd": (0.0, 0.0),
+                    "reason": gate_reason,
+                    "stamp_virtual_wall": False,
+                    "virtual_wall_kind": "",
+                }
+            if decision == "DEFER_VLM_UNAVAILABLE":
+                self.reset()
+                return {
+                    "status": "DEFER",
+                    "cmd": (0.0, 0.0),
+                    "reason": gate_reason,
+                    "stamp_virtual_wall": False,
+                    "virtual_wall_kind": "",
+                }
+
+            is_glass = any(v.get("material") == "glass" for v in self.views)
+            is_closed = any(v.get("state") == "closed" for v in self.views)
+            self.reset()
+            return {
+                "status": "REJECT",
+                "cmd": (0.0, 0.0),
+                "reason": gate_reason,
+                "stamp_virtual_wall": bool(is_glass or is_closed),
+                "virtual_wall_kind": "GLASS_CLOSED" if is_glass else ("CLOSED_DOOR" if is_closed else ""),
+            }
+
+        self.reset()
+        return {
+            "status": "APPROACHING",
+            "cmd": None,
+            "reason": "DOOR_VERIFY_APPROACH",
+            "stamp_virtual_wall": False,
+            "virtual_wall_kind": "",
+        }
 
 
 class ExcursionLeash:
@@ -1531,14 +1859,21 @@ def find_longest_clear_lidar_bearing(
     *,
     robot_xy_yaw: Optional[Tuple[float, float, float]] = None,
     visit_counts: Optional[Dict[Tuple[int, int], int]] = None,
+    grid_data: Optional[Sequence[int]] = None,
+    width: int = 0,
+    height: int = 0,
+    resolution: float = 0.0,
+    origin_xy: Optional[Tuple[float, float]] = None,
+    visited_targets: Sequence[Tuple[float, float]] = (),
     range_min: float = 0.12,
     range_max: float = 12.0,
-    min_cone_clearance_m: float = 1.35,
+    min_cone_clearance_m: float = 1.20,
     min_deep_depth_m: float = 2.8,
 ) -> Optional[Tuple[float, float]]:
-    """Find the deepest body-safe (26 deg wide, >=1.35m min clearance) unvisited LiDAR sightline in raw /scan.
+    """Find the deepest body-safe (26 deg wide, >=1.20m min clearance) LiDAR sightline leading into unexplored space.
 
-    Steers Go2 toward newer long corridors and open rooms where far LiDAR rays penetrate, without entering tight furniture gaps.
+    Projects far LiDAR rays (2.0..10.0m) onto /go2/fused_map (or /map) and visited T1..Tk discs, strongly rewarding
+    rays penetrating into unknown (-1) or uncovered space while suppressing rays pointing back down mapped corridors.
     Returns (bearing_rad, depth_m) or None.
     """
     n = len(ranges)
@@ -1551,9 +1886,23 @@ def find_longest_clear_lidar_bearing(
     angles = (angle_min + np.arange(n, dtype=np.float64) * angle_inc + math.pi) % (2.0 * math.pi) - math.pi
     eff = np.where(finite, arr, np.where(~np.isfinite(arr) | (arr > range_max), range_max, 0.0))
 
+    grid_2d: Optional[np.ndarray] = None
+    ox = oy = 0.0
+    if (
+        grid_data is not None
+        and width >= 3
+        and height >= 3
+        and resolution > 0.0
+        and origin_xy is not None
+        and len(grid_data) >= width * height
+    ):
+        grid_2d = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
+        ox, oy = float(origin_xy[0]), float(origin_xy[1])
+    vt_arr = np.asarray(visited_targets, dtype=np.float64) if visited_targets else None
+
     best: Optional[Tuple[float, float, float]] = None  # (score, bearing_rad, depth_m)
-    cone_half = math.radians(13.0)  # 26 deg cone -> ~0.62m wide at 1.35m (> Go2's 0.48m swept body!)
-    for deg in range(-150, 151, 12):
+    cone_half = math.radians(13.0)  # 26 deg cone -> ~0.55m wide at 1.20m (> Go2's 0.48m swept body)
+    for deg in range(-150, 151, 6):
         cand_b = math.radians(deg)
         rel = (angles - cand_b + math.pi) % (2.0 * math.pi) - math.pi
         mask = np.abs(rel) <= cone_half
@@ -1567,18 +1916,69 @@ def find_longest_clear_lidar_bearing(
         if cone_depth < min_deep_depth_m:
             continue
         # Score by BOTH cone_min (centering away from corridor walls!) and median depth (deep sightline)
-        score = 0.35 * min(cone_min, 6.0) + 0.65 * min(cone_depth, 10.0) - 0.55 * abs(cand_b)
-        if robot_xy_yaw is not None and visit_counts:
-            rx, ry, ryaw = robot_xy_yaw
-            probe_d = min(3.5, 0.65 * cone_depth)
-            px = rx + probe_d * math.cos(ryaw + cand_b)
-            py = ry + probe_d * math.sin(ryaw + cand_b)
-            v_pen = 0.0
-            for d_step in (1.5, probe_d):
-                qx = rx + d_step * math.cos(ryaw + cand_b)
-                qy = ry + d_step * math.sin(ryaw + cand_b)
-                v_pen += 1.6 * float(visit_counts.get((int(math.floor(qx)), int(math.floor(qy))), 0))
-            score -= v_pen
+        score = 0.35 * min(cone_min, 6.0) + 0.65 * min(cone_depth, 10.0) - 0.50 * abs(cand_b)
+        if robot_xy_yaw is not None:
+            rx, ry, ryaw = float(robot_xy_yaw[0]), float(robot_xy_yaw[1]), float(robot_xy_yaw[2])
+            ray_yaw = ryaw + cand_b
+            cos_r, sin_r = math.cos(ray_yaw), math.sin(ray_yaw)
+            max_ray_d = min(cone_depth, 10.0)
+            if grid_2d is not None or (vt_arr is not None and vt_arr.size):
+                unexp_hits = 0
+                unknown_cell_hits = 0
+                vis_hits = 0
+                n_samples = 0
+                d_cur = 2.0
+                while d_cur <= max_ray_d + 1e-6:
+                    qx = rx + d_cur * cos_r
+                    qy = ry + d_cur * sin_r
+                    n_samples += 1
+                    cell_unknown = False
+                    cell_occ = False
+                    if grid_2d is not None:
+                        gc = int(math.floor((qx - ox) / resolution))
+                        gr = int(math.floor((qy - oy) / resolution))
+                        if not (0 <= gc < width and 0 <= gr < height):
+                            cell_unknown = True
+                        else:
+                            val = int(grid_2d[gr, gc])
+                            if val == -1:
+                                cell_unknown = True
+                            elif val >= 50:
+                                cell_occ = True
+                    outside_t = False
+                    inside_t = False
+                    if vt_arr is not None and vt_arr.size:
+                        min_td = float(np.min(np.hypot(qx - vt_arr[:, 0], qy - vt_arr[:, 1])))
+                        outside_t = min_td >= 3.0
+                        inside_t = min_td < 2.4
+                    high_visit = bool(
+                        visit_counts
+                        and visit_counts.get((int(math.floor(qx)), int(math.floor(qy))), 0) >= VISITED_BIN_CORRIDOR_SUPPRESS_COUNT
+                    )
+                    if cell_unknown:
+                        unexp_hits += 1
+                        unknown_cell_hits += 1
+                    elif outside_t and not high_visit and not cell_occ:
+                        unexp_hits += 1
+                    if inside_t or high_visit:
+                        vis_hits += 1
+                    d_cur += 1.0
+                if n_samples > 0:
+                    unexplored_hit_frac = float(unexp_hits) / float(n_samples)
+                    visited_corridor_frac = float(vis_hits) / float(n_samples)
+                    score += 4.0 * unexplored_hit_frac
+                    if unknown_cell_hits > 0:
+                        score += 1.5
+                    if unexplored_hit_frac == 0.0 and visited_corridor_frac >= 0.60:
+                        score -= 8.0
+            if visit_counts:
+                probe_d = min(3.5, 0.65 * cone_depth)
+                v_pen = 0.0
+                for d_step in (1.5, probe_d):
+                    qx = rx + d_step * cos_r
+                    qy = ry + d_step * sin_r
+                    v_pen += 1.2 * float(min(visit_counts.get((int(math.floor(qx)), int(math.floor(qy))), 0), 8))
+                score -= v_pen
         if best is None or score > best[0]:
             best = (score, cand_b, cone_depth)
     return (round(best[1], 4), round(best[2], 2)) if best is not None else None
@@ -1593,45 +1993,25 @@ def _compute_grid_bfs_path(
     start_xy: Tuple[float, float],
     goal_xy: Tuple[float, float],
     *,
-    obstacle_clearance_m: float = 0.25,
+    obstacle_clearance_m: float = 0.20,
 ) -> Optional[Tuple[List[Tuple[int, int]], float]]:
-    """Compute an 8-connected wall-avoiding grid BFS path. Returns (path_rc, eff_res) or None."""
-    if width < 4 or height < 4 or resolution <= 0.0 or len(grid_data) < width * height:
+    """Compute an 8-connected wall-avoiding grid BFS path on the unified planning grid."""
+    pg = _build_planning_grid(
+        grid_data, width, height, resolution, origin_xy, obstacle_clearance_m=obstacle_clearance_m
+    )
+    if pg is None:
         return None
-    ox, oy = float(origin_xy[0]), float(origin_xy[1])
-    sc = int(math.floor((start_xy[0] - ox) / resolution))
-    sr = int(math.floor((start_xy[1] - oy) / resolution))
-    gc = int(math.floor((goal_xy[0] - ox) / resolution))
-    gr = int(math.floor((goal_xy[1] - oy) / resolution))
-    if not (0 <= sc < width and 0 <= sr < height and 0 <= gc < width and 0 <= gr < height):
+    safe_trav, hc, wc, eff_res, step, ox, oy = pg
+    sc_raw = int(math.floor((start_xy[0] - ox) / resolution))
+    sr_raw = int(math.floor((start_xy[1] - oy) / resolution))
+    gc_raw = int(math.floor((goal_xy[0] - ox) / resolution))
+    gr_raw = int(math.floor((goal_xy[1] - oy) / resolution))
+    if not (0 <= sc_raw < width and 0 <= sr_raw < height and 0 <= gc_raw < width and 0 <= gr_raw < height):
         return None
-
-    # Downsample coarse 2x2 grid (~0.10m cells) for <2ms BFS even on large 25m maps
-    step = 2 if (width * height) > 12000 else 1
-    grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
-    if step > 1:
-        hc, wc = height // step, width // step
-        sub = grid[: hc * step, : wc * step].reshape(hc, step, wc, step)
-        occ = np.any(sub >= 50, axis=(1, 3))
-        traversable = (~occ) & np.any(sub == 0, axis=(1, 3))
-        eff_res = resolution * step
-        sc, sr, gc, gr = sc // step, sr // step, gc // step, gr // step
-    else:
-        hc, wc = height, width
-        occ = grid >= 50
-        traversable = grid == 0
-        eff_res = resolution
-
-    # Inflate walls slightly so BFS stays centered in hallways/doorways
-    pad = 0 if eff_res >= 0.20 else max(1, int(round(obstacle_clearance_m / eff_res)))
-    if np.any(occ):
-        padded = np.pad(occ.astype(np.int32), ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
-        cs = np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0).cumsum(axis=0).cumsum(axis=1)
-        win = 2 * pad + 1
-        occ_near = (cs[win:, win:] - cs[:-win, win:] - cs[win:, :-win] + cs[:-win, :-win]) > 0
-        safe_trav = traversable & (~occ_near)
-    else:
-        safe_trav = traversable
+    sc = min(wc - 1, sc_raw // step) if step > 1 else sc_raw
+    sr = min(hc - 1, sr_raw // step) if step > 1 else sr_raw
+    gc = min(wc - 1, gc_raw // step) if step > 1 else gc_raw
+    gr = min(hc - 1, gr_raw // step) if step > 1 else gr_raw
 
     # Allow stepping out of start & into goal even if close to a doorframe
     safe_trav[max(0, sr - 1) : min(hc, sr + 2), max(0, sc - 1) : min(wc, sc + 2)] = True
@@ -1640,7 +2020,7 @@ def _compute_grid_bfs_path(
     parent: Dict[Tuple[int, int], Optional[Tuple[int, int]]] = {(sr, sc): None}
     q: Deque[Tuple[int, int]] = deque([(sr, sc)])
     found = False
-    max_exp = 14000
+    max_exp = 20000
     exp = 0
     while q and exp < max_exp:
         r, c = q.popleft()
@@ -1782,7 +2162,7 @@ def find_best_frontier_bearing(
     robot_xy_yaw: Tuple[float, float, float],
     *,
     min_dist_m: float = 1.6,
-    max_dist_m: float = 18.0,
+    max_dist_m: float = 40.0,
     obstacle_clearance_m: float = GO2_INFLATE_RADIUS_M,
     visited_bins: Optional[Any] = None,
     visited_targets: Sequence[Tuple[float, float]] = (),
@@ -1795,16 +2175,19 @@ def find_best_frontier_bearing(
     visit_cost_k: float = VISIT_COST_K,
     current_goal_xy: Optional[Tuple[float, float]] = None,
     hysteresis_ratio: float = FRONTIER_HYSTERESIS_RATIO,
-) -> Optional[Tuple[float, float, float]]:
+    return_waypoint: bool = False,
+    waypoint_lookahead_m: float = 1.6,
+) -> Optional[Tuple[Any, ...]]:
     """Find the best REACHABLE frontier cluster in /go2/fused_map (or /map).
 
     Hard filters:
-      1. Unreachable on robot-inflated Dijkstra grid (behind walls / closed doors / virtual walls).
+      1. Unreachable on unified inflated Dijkstra grid (behind walls / closed doors / virtual walls).
       2. Connected frontier cluster length < min_cluster_len_m (0.50m).
       3. Strictly excluded by skipped_frontiers or FrontierBlacklist (no fallback when all skipped).
     Scoring:
-      utility = gain / (path_cost + revisit_cost + 0.5) with uncovered T1..Tk tie-break
-      and 30% hysteresis to prevent goal ping-pong.
+      utility = gain * (1 + 0.20 * min(dist_from_nearest_T, 8.0)) / (1.0 + 0.18 * path_cost + 0.90 * revisit_cost)
+      with uncovered T1..Tk tie-break, 40m reach, and 30% hysteresis to prevent goal ping-pong.
+    When return_waypoint=True, returns (fx, fy, bearing, (wx, wy)) extracted directly from the Dijkstra parent tree.
     """
     if width < 3 or height < 3 or resolution <= 0.0 or len(grid_data) < width * height:
         return None
@@ -1827,7 +2210,7 @@ def find_best_frontier_bearing(
         return None
 
     # Extract frontier boundary cells with 0.18m wall clearance (preserving 0.8-1.0m corridor ends on 0.05m maps)
-    # while Dijkstra routing keeps full obstacle_clearance_m (0.28m) inflation.
+    # while unified Dijkstra routing enforces <=0.20m physical wall clearance.
     f_clear = min(float(obstacle_clearance_m), 0.18)
     pad = max(1, int(round(f_clear / resolution)))
     if np.any(occ):
@@ -1845,7 +2228,7 @@ def find_best_frontier_bearing(
     rx, ry, ryaw = float(robot_xy_yaw[0]), float(robot_xy_yaw[1]), float(robot_xy_yaw[2])
     t_now = float(now_mono) if now_mono is not None else time.monotonic()
 
-    # Single-pass cost-weighted Dijkstra on the inflated grid (handles wall reachability + revisit cost!)
+    # Single-pass cost-weighted Dijkstra on the unified inflated grid (with parent pointers for exact waypoints!)
     dijk = compute_dijkstra_cost_fields(
         grid_data,
         width,
@@ -1857,10 +2240,11 @@ def find_best_frontier_bearing(
         bin_size_m=bin_size_m,
         visit_cost_k=visit_cost_k,
         obstacle_clearance_m=obstacle_clearance_m,
+        return_parents=True,
     )
     if dijk is None:
         return None
-    total_cost_g, bfs_dist_g, revisit_cost_g, eff_res, d_ox, d_oy = dijk
+    total_cost_g, bfs_dist_g, revisit_cost_g, eff_res, d_ox, d_oy, parent_r, parent_c, start_rc = dijk
     dh, dw = total_cost_g.shape
 
     u_rad = max(2, int(round(1.4 / resolution)))
@@ -1876,7 +2260,7 @@ def find_best_frontier_bearing(
         if span_m < float(min_cluster_len_m):
             continue
 
-        # Sample representative waypoints along large clusters (every ~1.8m) so a 10m corridor frontier
+        # Sample representative waypoints along large clusters (every ~1.0m) so a 10m corridor frontier
         # does not collapse to a single midpoint near an already-visited target!
         comp_pts_xy = [(ox + (px_c + 0.5) * resolution, oy + (py_c + 0.5) * resolution, py_c, px_c) for py_c, px_c in comp]
         # Prefer sampling straight-ahead points first, spaced ~1.0m apart
@@ -1898,12 +2282,13 @@ def find_best_frontier_bearing(
             if blacklist is not None and blacklist.is_blocked((fx, fy), t_now):
                 continue
 
-            # Look up exact inflated-grid Dijkstra reachability & path/revisit cost (check 3x3 around rep)
+            # Look up exact unified-grid Dijkstra reachability & path/revisit cost (check 3x3 around rep)
             dc = int(math.floor((fx - d_ox) / eff_res))
             dr = int(math.floor((fy - d_oy) / eff_res))
             best_tot = math.inf
             best_bfs = math.inf
             best_rev = 0.0
+            best_rc: Optional[Tuple[int, int]] = None
             for rr in range(max(0, dr - 1), min(dh, dr + 2)):
                 for cc in range(max(0, dc - 1), min(dw, dc + 2)):
                     tc = float(total_cost_g[rr, cc])
@@ -1911,24 +2296,29 @@ def find_best_frontier_bearing(
                         best_tot = tc
                         best_bfs = float(bfs_dist_g[rr, cc])
                         best_rev = float(revisit_cost_g[rr, cc])
-            if not math.isfinite(best_tot):
+                        best_rc = (rr, cc)
+            if not math.isfinite(best_tot) or best_rc is None:
                 continue
 
-            # Unknown area gain around sample point
+            # Unknown area gain around sample point + outward-reach bonus away from visited T1..Tk discs
             y0, y1 = max(0, ry_c - u_rad), min(height, ry_c + u_rad + 1)
             x0, x1 = max(0, rx_c - u_rad), min(width, rx_c + u_rad + 1)
             unk_frac = float(np.mean(unknown[y0:y1, x0:x1])) if (y1 > y0 and x1 > x0) else 0.0
             bearing = _wrap_pi(math.atan2(fy - ry, fx - rx) - ryaw)
-            gain = min(span_m, 4.0) * (0.5 + 2.0 * unk_frac) * (1.0 + 0.35 * max(0.0, math.cos(bearing)))
-            utility = gain / (best_bfs + best_rev + 0.8)
+            gain = min(span_m, 4.0) * (0.5 + 2.0 * unk_frac) * (1.0 + 0.55 * max(0.0, math.cos(bearing)))
 
             is_uncovered = True
+            outward_bonus = 1.0
             if vt_arr is not None and vt_arr.size:
                 min_vt = float(np.min(np.hypot(fx - vt_arr[:, 0], fy - vt_arr[:, 1])))
                 is_uncovered = min_vt >= visited_target_radius_m
+                outward_bonus = 1.0 + 0.20 * min(min_vt, 8.0)
+            utility = (gain * outward_bonus) / (0.8 + 0.85 * best_bfs + 1.0 * best_rev)
+
             cands.append(
                 {
                     "xy": (fx, fy),
+                    "rc": best_rc,
                     "bearing": bearing,
                     "utility": utility,
                     "is_uncovered": is_uncovered,
@@ -1951,6 +2341,23 @@ def find_best_frontier_bearing(
         if math.hypot(cur_match["xy"][0] - current_goal_xy[0], cur_match["xy"][1] - current_goal_xy[1]) <= 1.8:
             if best["utility"] < float(hysteresis_ratio) * cur_match["utility"]:
                 best = cur_match
+
+    if return_waypoint:
+        wp = extract_dijkstra_lookahead_waypoint(
+            parent_r,
+            parent_c,
+            start_rc,
+            best["rc"],
+            eff_res,
+            d_ox,
+            d_oy,
+            (rx, ry),
+            lookahead_m=waypoint_lookahead_m,
+        )
+        if wp is None:
+            wp = (round(float(best["xy"][0]), 2), round(float(best["xy"][1]), 2))
+        wp_bearing = _wrap_pi(math.atan2(wp[1] - ry, wp[0] - rx) - ryaw)
+        return float(best["xy"][0]), float(best["xy"][1]), float(wp_bearing), (float(wp[0]), float(wp[1]))
 
     return float(best["xy"][0]), float(best["xy"][1]), float(best["bearing"])
 
@@ -2189,6 +2596,9 @@ def extract_vlm_guidance(
         "furniture_bearing_rad": None,
         "closed_door_ahead": False,
         "glass_door_ahead": False,
+        "front_door_state": "unknown",
+        "front_door_material": "unknown",
+        "front_door_conf": 0.0,
         "floor_bearing_rad": None,
         "floor_area_frac": 0.0,
         "open_door_bearing_rad": None,
@@ -2246,10 +2656,25 @@ def extract_vlm_guidance(
                 out["closed_door_ahead"] = True
             elif st == "open" and 0.8 <= dist <= 6.0 and out["open_door_bearing_rad"] is None:
                 out["open_door_bearing_rad"] = bearing
+            if abs(x_norm - 0.5) <= 0.25 and dist <= 2.50:
+                st_f = st if st in ("open", "closed") else "unknown"
+                mat_f = str(obj.get("material", "solid")).strip().lower() or "solid"
+                conf_f = float(obj.get("confidence") or (0.92 if dist <= 1.5 else 0.85))
+                if out["front_door_state"] == "unknown" or (st_f == "closed" and out["front_door_state"] != "closed"):
+                    out["front_door_state"] = st_f
+                    out["front_door_material"] = mat_f
+                    out["front_door_conf"] = conf_f
         elif lbl == "glass_door":
             if abs(x_norm - 0.5) <= 0.25 and dist <= 1.80:
                 out["closed_door_ahead"] = True
                 out["glass_door_ahead"] = True
+            if abs(x_norm - 0.5) <= 0.25 and dist <= 2.50:
+                st_g = "open" if st == "open" else "closed"
+                conf_g = float(obj.get("confidence") or (0.90 if dist <= 1.5 else 0.82))
+                if out["front_door_state"] == "unknown" or st_g == "closed":
+                    out["front_door_state"] = st_g
+                    out["front_door_material"] = "glass"
+                    out["front_door_conf"] = conf_g
 
     # Check BOTH LiDAR-projected objects AND raw grounded VLM furniture boxes (catches floating tabletops & thin chair
     # legs where 2D LiDAR rays shoot underneath — preventing Go2 from walking under chairs/tables!)
@@ -2660,7 +3085,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--uturn-sec", type=float, default=2.30, help="Minimum committed U-turn duration at corridor dead-end.")
     p.add_argument("--loop-return-dist", type=float, default=18.0, help="Min reach (m) before allowing final loop-return home.")
     p.add_argument("--max-duration-sec", type=float, default=600.0, help="Total mapping budget (s); last 20%% reserved for loop closure.")
-    p.add_argument("--explore-strategy", choices=("legacy", "two_phase"), default="legacy", help="Exploration strategy: 'legacy' (immediate doorway entry, default) or 'two_phase' (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN).")
+    p.add_argument("--explore-strategy", choices=("legacy", "two_phase"), default="two_phase", help="Exploration strategy: 'two_phase' (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN, default) or 'legacy' (immediate doorway entry).")
     p.add_argument("--door-classify-only", action="store_true", help="Phase B.1 staging mode: detect & classify door candidates via LiDAR+VLM without crossing them.")
     p.add_argument("--furn-block-front-m", type=float, default=FURN_BLOCK_FRONT_M, help="Front LiDAR distance (m) below which VLM furniture avoidance triggers.")
     p.add_argument("--targets-yaml", default="maps/explore_targets.yaml", help="YAML file storing visited Pass-1 exploration targets (T1, T2, ...) for 2nd-pass refinement.")
@@ -2742,6 +3167,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self._active_door_marked: bool = False
             self._door_avoid_hits: int = 0
             self._door_commit = DoorCommitTracker()
+            self._door_verify = DoorVerifyController()
             self._door_safety_abort_counts: Dict[Tuple[int, int], int] = {}
             self._furn_guard = FurnitureGuardState(block_front_m=args.furn_block_front_m)
             self._explore_strategy: str = str(args.explore_strategy)
@@ -2916,20 +3342,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return est_ret
 
         def _enqueue_visible_open_doors(self, vlm_scene: Optional[Dict[str, Any]], pose: Tuple[float, float, float], m: Any) -> None:
-            if not isinstance(vlm_scene, dict):
-                return
             rx, ry, ryaw = pose
+            with self._lock:
+                visited_t_xys = [(float(t["x"]), float(t["y"])) for t in self._visited_targets]
+                entered_xys = list(self._entered_door_xys)
+                visited_bins_snap = set(self._visited_bins)
+
             raw_doors: List[Tuple[Tuple[float, float], Tuple[float, float], Optional[int], float]] = []
-            for d in vlm_scene.get("known_open_doors") or []:
-                if str(d.get("state", "open")).lower() == "open" and d.get("position_xy"):
-                    px, py = float(d["position_xy"][0]), float(d["position_xy"][1])
-                    app = d.get("approach_xy")
-                    axy = (float(app[0]), float(app[1])) if (app and len(app) >= 2) else (rx, ry)
-                    raw_doors.append(((px, py), axy, d.get("id"), math.hypot(px - rx, py - ry)))
-            for obj in vlm_scene.get("projected_objects") or []:
-                if str(obj.get("label", "")).lower() == "door" and str(obj.get("state", "")).lower() == "open" and obj.get("map_xy"):
-                    px, py = float(obj["map_xy"][0]), float(obj["map_xy"][1])
-                    raw_doors.append(((px, py), (rx, ry), None, math.hypot(px - rx, py - ry)))
+            if isinstance(vlm_scene, dict):
+                for d in vlm_scene.get("known_open_doors") or []:
+                    if str(d.get("state", "open")).lower() == "open" and d.get("position_xy"):
+                        px, py = float(d["position_xy"][0]), float(d["position_xy"][1])
+                        app = d.get("approach_xy")
+                        axy = (float(app[0]), float(app[1])) if (app and len(app) >= 2) else (rx, ry)
+                        raw_doors.append(((px, py), axy, d.get("id"), math.hypot(px - rx, py - ry)))
+                for obj in vlm_scene.get("projected_objects") or []:
+                    if str(obj.get("label", "")).lower() == "door" and str(obj.get("state", "")).lower() == "open" and obj.get("map_xy"):
+                        px, py = float(obj["map_xy"][0]), float(obj["map_xy"][1])
+                        raw_doors.append(((px, py), (rx, ry), None, math.hypot(px - rx, py - ry)))
             for d_xy, app_xy, did, dist_m in raw_doors:
                 if dist_m < 0.40 or dist_m > 9.0:
                     continue
@@ -2975,37 +3405,75 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         f"reachable={reachable} (total_queued={self._deferred_doors.pending_count()})"
                     )
 
-            # Also enqueue LiDAR-detected wall openings that point into missing (-1) map space!
+            # Dual-source side-door discovery: enqueue BOTH LidarOpeningTracker wall openings AND
+            # perimeter map wall-breaks (find_unvisited_lidar_doorways) leading into missing (-1) map space!
             if m is not None:
+                mw, mh, mres = int(m.info.width), int(m.info.height), float(m.info.resolution)
                 m_ori = (float(m.info.origin.position.x), float(m.info.origin.position.y))
+
+                # Catch wall-breaks passed while turning via perimeter map detector
+                map_door = find_unvisited_lidar_doorways(
+                    m.data,
+                    mw,
+                    mh,
+                    mres,
+                    m_ori,
+                    pose,
+                    visited_bins=visited_bins_snap,
+                    entered_door_xys=entered_xys,
+                    max_dist_m=12.0,
+                )
+                if map_door is not None:
+                    md_xy = tuple(map_door["door_xy"])
+                    md_tgt = tuple(map_door["target_xy"])
+                    md_nyaw = math.atan2(md_tgt[1] - md_xy[1], md_tgt[0] - md_xy[0])
+                    md_w = float(map_door.get("width_m", 0.95))
+                    job_m, is_new_m = self._door_jobs.upsert_candidate(md_xy, md_nyaw, md_w, source="map_wall_break")
+                    if is_new_m:
+                        self._log_explorer_event({
+                            "event_type": "DOOR_CANDIDATE",
+                            "reason": "DOOR_CANDIDATE",
+                            "source": "map_wall_break",
+                            "job_id": job_m["job_id"],
+                            "center_xy": list(job_m["center_xy"]),
+                            "width_m": job_m["width_m"],
+                        })
+
                 for job in self._door_jobs.jobs:
                     if job.get("virtual_wall_active") or job.get("status") not in ("unexplored", "ready"):
                         continue
                     d_xy = tuple(job["center_xy"])
                     nyaw = float(job["normal_yaw"])
-                    unk_beyond = has_missing_map_beyond_door(
-                        m.data, int(m.info.width), int(m.info.height), float(m.info.resolution), m_ori, d_xy, nyaw
-                    )
+                    unk_beyond = has_missing_map_beyond_door(m.data, mw, mh, mres, m_ori, d_xy, nyaw)
                     if unk_beyond < 0.25:
                         continue
                     app_xy = (d_xy[0] - STAGING_DIST_SOLID_M * math.cos(nyaw), d_xy[1] - STAGING_DIST_SOLID_M * math.sin(nyaw))
                     tgt_xy = (d_xy[0] + 1.55 * math.cos(nyaw), d_xy[1] + 1.55 * math.sin(nyaw))
-                    bfs_len = compute_grid_bfs_path_length(
-                        m.data, int(m.info.width), int(m.info.height), float(m.info.resolution), m_ori, (rx, ry), app_xy
-                    )
+                    if visited_t_xys and any(math.hypot(tgt_xy[0] - vx_t, tgt_xy[1] - vy_t) < 2.2 for vx_t, vy_t in visited_t_xys):
+                        continue
+                    bfs_len = compute_grid_bfs_path_length(m.data, mw, mh, mres, m_ori, (rx, ry), app_xy)
                     if bfs_len is None:
                         continue
                     entry, ev = self._deferred_doors.enqueue(
-                        d_xy, tgt_xy, app_xy, nyaw,
+                        d_xy,
+                        tgt_xy,
+                        app_xy,
+                        nyaw,
                         door_width_m=float(job.get("width_m", 0.90)),
                         dist_m=math.hypot(d_xy[0] - rx, d_xy[1] - ry),
                         reachable_at_queue=True,
                         needs_vlm_verify=True,
                     )
+                    if entry is not None:
+                        entry["job_id"] = int(job["job_id"])
+                        entry["material"] = str(job.get("material", "unknown"))
+                        entry["crossed_before"] = bool(job.get("crossed_before", False))
+                        entry["glass_suspect"] = bool(job.get("glass_suspect", False))
                     if ev is not None:
                         self._log_explorer_event(ev)
                         self.get_logger().info(
-                            f"[EXPLORE/DOOR] LiDAR GAP #{ev['queue_id']} (missing_map={unk_beyond:.0%}) queued at ({d_xy[0]:+.1f}, {d_xy[1]:+.1f})!"
+                            f"[EXPLORE/DOOR] Side GAP #{ev['queue_id']} ({job.get('source', 'lidar')}, missing_map={unk_beyond:.0%}) "
+                            f"queued at ({d_xy[0]:+.1f}, {d_xy[1]:+.1f})!"
                         )
 
         def _on_scan(self, msg: LaserScan) -> None:
@@ -3093,14 +3561,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 max_d_s = self._max_dist_from_start
                 loop_ret_now = self._loop_return_active
                 loop_cls_now = self._loop_closed
-            if loop_ret_now and not loop_cls_now and s_xy is not None:
-                if math.hypot(pose[0] - s_xy[0], pose[1] - s_xy[1]) <= 1.6 and max_d_s >= args.loop_return_dist:
-                    with self._lock:
-                        self._loop_closed = True
-                    self._log_explorer_event({"event_type": "LOOP_RETURN", "reason": "LOOP_RETURN", "reach_m": round(max_d_s, 2)})
-                    self._log_explorer_event({"event_type": "DONE", "reason": "DONE", "reach_m": round(max_d_s, 2)})
-                    self._publish_twist(0.0, 0.0)
-                    return
+            if should_close_loop_return(loop_ret_now, loop_cls_now, (pose[0], pose[1]), s_xy):
+                with self._lock:
+                    self._loop_closed = True
+                self._log_explorer_event({"event_type": "LOOP_RETURN", "reason": "LOOP_RETURN", "reach_m": round(max_d_s, 2)})
+                self._log_explorer_event({"event_type": "DONE", "reason": "DONE", "reach_m": round(max_d_s, 2)})
+                self._publish_twist(0.0, 0.0)
+                return
             rx, ry, _ = pose
             with self._lock:
                 m = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
@@ -3261,7 +3728,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         vx=act_vx_s, vyaw=act_vyaw_s, range_min=rmin_s, range_max=rmax_s,
                     )
                     for op in new_openings:
-                        job, is_new = self._door_jobs.upsert_candidate(op["center_xy"], op["normal_yaw"], op["width_m"])
+                        op_nyaw = float(op["normal_yaw"])
+                        if m is not None:
+                            op_nyaw = estimate_door_normal_yaw(
+                                op["center_xy"],
+                                (rx, ry),
+                                m.data,
+                                int(m.info.width),
+                                int(m.info.height),
+                                float(m.info.resolution),
+                                (float(m.info.origin.position.x), float(m.info.origin.position.y)),
+                            )
+                        job, is_new = self._door_jobs.upsert_candidate(op["center_xy"], op_nyaw, op["width_m"])
                         if is_new:
                             self._log_explorer_event({
                                 "event_type": "DOOR_CANDIDATE",
@@ -3336,10 +3814,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 self._frontier_blacklist.prune(
                     now_mono, m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin
                 )
-                if self._dwell_anchor_xy is None or math.hypot(rx - self._dwell_anchor_xy[0], ry - self._dwell_anchor_xy[1]) > 2.0:
+                in_existing_t = any(math.hypot(rx - vx_t, ry - vy_t) < 2.2 for vx_t, vy_t in visited_target_xys)
+                dwell_rad = 1.8 if in_existing_t else 2.0
+                dwell_lim = 12.0 if in_existing_t else 15.0
+                if self._dwell_anchor_xy is None or math.hypot(rx - self._dwell_anchor_xy[0], ry - self._dwell_anchor_xy[1]) > dwell_rad:
                     self._dwell_anchor_xy = (rx, ry)
                     self._dwell_since_mono = now_mono
-                elif (now_mono - self._dwell_since_mono) >= 15.0:
+                elif (now_mono - self._dwell_since_mono) >= dwell_lim:
                     self._skipped_frontiers.append(((rx, ry), now_mono + 60.0))
                     occ_f = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, (rx, ry))
                     self._frontier_blacklist.record_failure((rx, ry), now_mono, occ_f)
@@ -3356,7 +3837,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     self._dwell_since_mono = now_mono
                     ts_now = time.strftime("%H:%M:%S")
                     self.get_logger().info(
-                        f"[EXPLORE] [{ts_now}] Dwelling >15s near ({rx:+.1f}, {ry:+.1f}) — skipping local area to push into new space!"
+                        f"[EXPLORE] [{ts_now}] Dwelling >{dwell_lim:.0f}s near ({rx:+.1f}, {ry:+.1f}) — skipping local area to push into new space!"
                     )
                 skipped_f_xys = [xy for xy, _ in self._skipped_frontiers]
 
@@ -3408,18 +3889,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     blacklist=self._frontier_blacklist,
                     now_mono=now_mono,
                     current_goal_xy=cur_goal_xy,
+                    return_waypoint=True,
                 )
-                wp_res: Optional[Tuple[float, float]] = None
-                if res is not None:
-                    wp_res = compute_grid_bfs_next_waypoint(
-                        m.data, int(m.info.width), int(m.info.height), float(m.info.resolution),
-                        m_origin, (rx, ry), (res[0], res[1]), obstacle_clearance_m=GO2_INFLATE_RADIUS_M,
-                    )
-                    if wp_res is None:
-                        # Never straight-line fall back: fail & blacklist unreachable goal
-                        occ_ff = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, (res[0], res[1]))
-                        self._frontier_blacklist.record_failure((res[0], res[1]), now_mono, occ_ff)
-                        res = None
+                wp_res: Optional[Tuple[float, float]] = res[3] if (res is not None and len(res) >= 4) else None
                 with self._lock:
                     if res is None or wp_res is None:
                         self._frontier_bearing = None
@@ -3765,14 +4237,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return
 
             pose = self._get_robot_pose()
-            if self._loop_return_active and not self._loop_closed and start_xy is not None:
-                if math.hypot(pose[0] - start_xy[0], pose[1] - start_xy[1]) <= 1.6 and self._max_dist_from_start >= args.loop_return_dist:
-                    with self._lock:
-                        self._loop_closed = True
-                    self._log_explorer_event({"event_type": "LOOP_RETURN", "reason": "LOOP_RETURN", "reach_m": round(self._max_dist_from_start, 2)})
-                    self._log_explorer_event({"event_type": "DONE", "reason": "DONE", "reach_m": round(self._max_dist_from_start, 2)})
-                    self._publish_twist(0.0, 0.0)
-                    return
+            if should_close_loop_return(self._loop_return_active, self._loop_closed, (pose[0], pose[1]), start_xy):
+                with self._lock:
+                    self._loop_closed = True
+                self._log_explorer_event({"event_type": "LOOP_RETURN", "reason": "LOOP_RETURN", "reach_m": round(self._max_dist_from_start, 2)})
+                self._log_explorer_event({"event_type": "DONE", "reason": "DONE", "reach_m": round(self._max_dist_from_start, 2)})
+                self._publish_twist(0.0, 0.0)
+                return
             if self._explore_strategy == "two_phase":
                 with self._lock:
                     m_phase = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
@@ -3812,46 +4283,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     else:
                         self._stuck_since_mono = None
 
-            # Compute doorway bearing (using wall-free BFS when >2.2m away so Go2 navigates around corners to the door!)
+            # Compute doorway bearing (using unified wall-free BFS when >2.2m away so Go2 navigates around corners!)
             open_door_b: Optional[float] = None
             if active_door is not None:
                 if active_door.get("needs_vlm_verify"):
                     app_xy = active_door.get("approach_xy") or active_door["door_xy"]
-                    d_to_app = math.hypot(float(app_xy[0]) - pose[0], float(app_xy[1]) - pose[1])
-                    if d_to_app > 0.65:
-                        tx, ty = float(app_xy[0]), float(app_xy[1])
-                    else:
-                        # At staging pose: face door_xy & verify with VLM before crossing!
-                        d_xy = active_door["door_xy"]
-                        face_err = _wrap_pi(math.atan2(float(d_xy[1]) - pose[1], float(d_xy[0]) - pose[0]) - pose[2])
-                        if abs(face_err) > 0.25:
-                            self._publish_twist(0.0, math.copysign(0.55, face_err))
-                            return
-                        if vlm_g["closed_door_ahead"] or vlm_g.get("glass_door_ahead") or vlm_g["hazard_stop"]:
-                            if active_door.get("queue_id") is not None:
-                                ev = self._deferred_doors.mark_failed(int(active_door["queue_id"]), "reclassified_closed")
-                                if ev is not None:
-                                    self._log_explorer_event(ev)
-                            with self._lock:
-                                self._entered_door_xys.append(d_xy)
-                                self._active_open_door = None
-                            self._publish_twist(0.0, 0.0)
-                            return
-                        if self._state != "AWAIT_VLM" and active_door.get("verify_views", 0) < 1:
-                            with self._lock:
-                                if self._active_open_door is not None:
-                                    self._active_open_door["verify_views"] = 1
-                            self._request_vlm_scan(now_mono)
-                            self._publish_twist(0.0, 0.0)
-                            return
-                        if self._state != "AWAIT_VLM":
-                            with self._lock:
-                                if self._active_open_door is not None:
-                                    self._active_open_door["needs_vlm_verify"] = False
-                            active_door["needs_vlm_verify"] = False
-                        tx, ty = active_door["target_xy"]
+                    tx, ty = float(app_xy[0]), float(app_xy[1])
                 else:
-                    tx, ty = active_door["target_xy"]
+                    tx, ty = float(active_door["target_xy"][0]), float(active_door["target_xy"][1])
                 if math.hypot(tx - pose[0], ty - pose[1]) > 2.2:
                     with self._lock:
                         m_door = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
@@ -3890,17 +4329,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 doorway_gap["narrow_front_m"] = round(med_narrow, 3)
                 with self._lock:
                     vc_snap = dict(self._visit_counts)
+                    vt_ll = [(float(t["x"]), float(t["y"])) for t in self._visited_targets]
+                    m_ll = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
                 ll_min_depth = MACRO_CORRIDOR_MIN_RAY_M if (self._explore_strategy == "two_phase" and self._explore_phase == "MACRO_EXPLORE") else 2.2
-                ll_res = find_longest_clear_lidar_bearing(
-                    r_list,
-                    amin,
-                    ainc,
-                    robot_xy_yaw=pose,
-                    visit_counts=vc_snap,
-                    min_deep_depth_m=ll_min_depth,
-                    range_min=rmin,
-                    range_max=rmax,
-                )
+                ll_kwargs: Dict[str, Any] = {
+                    "robot_xy_yaw": pose,
+                    "visit_counts": vc_snap,
+                    "visited_targets": vt_ll,
+                    "min_deep_depth_m": ll_min_depth,
+                    "range_min": rmin,
+                    "range_max": rmax,
+                }
+                if m_ll is not None:
+                    ll_kwargs.update({
+                        "grid_data": m_ll.data,
+                        "width": int(m_ll.info.width),
+                        "height": int(m_ll.info.height),
+                        "resolution": float(m_ll.info.resolution),
+                        "origin_xy": (float(m_ll.info.origin.position.x), float(m_ll.info.origin.position.y)),
+                    })
+                ll_res = find_longest_clear_lidar_bearing(r_list, amin, ainc, **ll_kwargs)
                 if ll_res is not None:
                     long_lidar_b = ll_res[0]
 
@@ -3945,6 +4393,120 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 hard_safety_trig = "vlm_hazard"
             elif vlm_g["person_blocking"]:
                 hard_safety_trig = "person"
+
+            if active_door is not None and active_door.get("needs_vlm_verify"):
+                scan_cons = 1.0
+                if raw_scan is not None and scan_valid:
+                    with self._lock:
+                        m_cons = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
+                    if m_cons is not None:
+                        r_c, amin_c, ainc_c, rmin_c, rmax_c = raw_scan
+                        scan_cons = compute_scan_to_map_consistency(
+                            r_c,
+                            amin_c,
+                            ainc_c,
+                            pose,
+                            m_cons.data,
+                            int(m_cons.info.width),
+                            int(m_cons.info.height),
+                            float(m_cons.info.resolution),
+                            (float(m_cons.info.origin.position.x), float(m_cons.info.origin.position.y)),
+                            range_min=rmin_c,
+                            range_max=rmax_c,
+                        )
+                v_res = self._door_verify.step(
+                    active_door,
+                    pose,
+                    now_mono,
+                    vlm_seq=vlm_seq,
+                    vlm_guidance=vlm_g,
+                    doorway_gap=doorway_gap,
+                    scan_consistency=scan_cons,
+                    loc_healthy=(scan_age <= 1.0),
+                    vlm_available=True,
+                    vlm_wait_timeout_sec=args.vlm_wait_timeout,
+                    hard_safety_trigger=hard_safety_trig,
+                )
+                vst = v_res["status"]
+                if vst == "REQUEST_VLM":
+                    cmd_msg = String()
+                    cmd_msg.data = "__EXPLORE_SCAN__"
+                    self.pub_vlm_cmd.publish(cmd_msg)
+                    self._publish_twist(0.0, 0.0)
+                    return
+                if vst in ("ALIGNING", "WAITING_VLM", "SHIFTING_VIEW_2"):
+                    cvx, cvyaw = v_res["cmd"]
+                    self._publish_twist(cvx, cvyaw)
+                    return
+                if vst == "PASS":
+                    d_xy_p = tuple(active_door["door_xy"])
+                    with self._lock:
+                        if self._active_open_door is not None:
+                            self._active_open_door["needs_vlm_verify"] = False
+                            self._active_open_door["crossed_before"] = True
+                    active_door["needs_vlm_verify"] = False
+                    if active_door.get("job_id") is not None:
+                        self._door_jobs.apply_vlm_fusion(
+                            int(active_door["job_id"]),
+                            lidar_clear=True,
+                            vlm_state="open",
+                            material=str(vlm_g.get("front_door_material", "solid")),
+                        )
+                    m_msg = String()
+                    m_msg.data = json.dumps({
+                        "command": "__MARK_OPEN_DOOR__",
+                        "door_xy": [round(float(d_xy_p[0]), 3), round(float(d_xy_p[1]), 3)],
+                        "approach_xy": [round(float(pose[0]), 3), round(float(pose[1]), 3)],
+                    })
+                    self.pub_vlm_cmd.publish(m_msg)
+                    tx_p, ty_p = float(active_door["target_xy"][0]), float(active_door["target_xy"][1])
+                    open_door_b = _wrap_pi(math.atan2(ty_p - pose[1], tx_p - pose[0]) - pose[2])
+                    self.get_logger().info(
+                        f"[EXPLORE/VERIFY] Door at ({d_xy_p[0]:+.1f}, {d_xy_p[1]:+.1f}) VERIFIED OPEN (scan_cons={scan_cons:.2f}) — entering!"
+                    )
+                elif vst in ("REJECT", "HOLD_RELOCALIZE", "DEFER") and not hard_safety_trig:
+                    d_xy_r = tuple(active_door["door_xy"])
+                    if vst == "REJECT":
+                        if active_door.get("job_id") is not None:
+                            self._door_jobs.apply_vlm_fusion(
+                                int(active_door["job_id"]),
+                                lidar_clear=bool(doorway_gap and doorway_gap.get("gap_found")),
+                                vlm_state="closed",
+                                material=("glass" if v_res.get("virtual_wall_kind") == "GLASS_CLOSED" else "solid"),
+                            )
+                        if active_door.get("queue_id") is not None:
+                            ev = self._deferred_doors.mark_failed(
+                                int(active_door["queue_id"]),
+                                "reclassified_closed" if v_res.get("stamp_virtual_wall") else str(v_res["reason"]),
+                            )
+                            if ev is not None:
+                                self._log_explorer_event(ev)
+                        with self._lock:
+                            self._entered_door_xys.append(d_xy_r)
+                            self._active_open_door = None
+                        self.get_logger().info(
+                            f"[EXPLORE/VERIFY] Door at ({d_xy_r[0]:+.1f}, {d_xy_r[1]:+.1f}) REJECTED "
+                            f"({v_res['reason']}, virtual_wall={v_res.get('virtual_wall_kind') or 'none'}) — skipping!"
+                        )
+                    else:
+                        if active_door.get("queue_id") is not None:
+                            _, ev = self._deferred_doors.record_attempt_failure(
+                                int(active_door["queue_id"]), str(v_res["reason"]), now_mono
+                            )
+                            if ev is not None:
+                                self._log_explorer_event(ev)
+                        with self._lock:
+                            self._skipped_doors.append((d_xy_r, now_mono + 25.0))
+                            self._active_open_door = None
+                        self.get_logger().info(
+                            f"[EXPLORE/VERIFY] Door at ({d_xy_r[0]:+.1f}, {d_xy_r[1]:+.1f}) DEFERRED ({v_res['reason']})."
+                        )
+                    active_door = None
+                    open_door_b = None
+                    self._publish_twist(0.0, 0.0)
+                    return
+            else:
+                self._door_verify.reset()
 
             in_door_commit = False
             commit_past_threshold = False

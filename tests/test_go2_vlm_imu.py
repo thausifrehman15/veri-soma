@@ -2035,8 +2035,10 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         )
         from vlm.sensor_context import resolve_door_open_state
 
-        # Default CLI strategy is legacy (safe rollout)
-        args = build_arg_parser().parse_args([])
+        # Default CLI strategy is now unified two_phase, while explicit --explore-strategy legacy keeps legacy parity
+        args_default = build_arg_parser().parse_args([])
+        self.assertEqual(args_default.explore_strategy, "two_phase")
+        args = build_arg_parser().parse_args(["--explore-strategy", "legacy"])
         self.assertEqual(args.explore_strategy, "legacy")
 
         # Legacy still immediately selects an unvisited open door without deferring
@@ -2561,6 +2563,172 @@ class Section10AcceptanceTests(unittest.TestCase):
         entry, ev = q.enqueue((0.0, 0.0), (1.55, 0.0), app_xy, 0.0, needs_vlm_verify=True)
         self.assertIsNotNone(ev)
         self.assertTrue(entry["needs_vlm_verify"])
+
+    def test_far_lidar_bearing_prefers_unexplored_map_over_already_mapped_corridor(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import find_longest_clear_lidar_bearing
+
+        # 200x200 grid @ 0.1m (origin (-10, -10)):
+        # +X direction (0 deg) is an already-mapped 10m corridor covered by T1..T3;
+        # +90 deg (+Y) is an unvisited 6m corridor penetrating into unknown (-1) map space!
+        w, h, res = 200, 200, 0.1
+        grid = np.full((h, w), -1, dtype=np.int16)
+        grid[90:110, 90:195] = 0   # Already-mapped +X corridor (x in [-1, +9.5])
+        grid[90:130, 90:110] = 0   # Short mapped entrance toward +Y (y in [-1, +3]), unknown (-1) beyond y > +3
+
+        angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
+        ranges = np.full(360, 1.0, dtype=np.float64)
+        ranges[np.abs(angles) <= math.radians(18.0)] = 9.5                         # Longer, but already mapped!
+        ranges[np.abs(angles - math.pi / 2.0) <= math.radians(18.0)] = 6.2         # Shorter, penetrates unknown!
+
+        res_b = find_longest_clear_lidar_bearing(
+            ranges.tolist(),
+            float(angles[0]),
+            float(angles[1] - angles[0]),
+            robot_xy_yaw=(0.0, 0.0, 0.0),
+            grid_data=grid.ravel().tolist(),
+            width=w,
+            height=h,
+            resolution=res,
+            origin_xy=(-10.0, -10.0),
+            visited_targets=[(2.5, 0.0), (5.0, 0.0), (7.5, 0.0)],
+            visit_counts={(2, 0): 5, (4, 0): 5, (6, 0): 5},
+        )
+        self.assertIsNotNone(res_b)
+        self.assertAlmostEqual(res_b[0], math.pi / 2.0, delta=0.25)
+
+    def test_unified_planning_grid_zero_finder_follower_mismatch_on_005m_map(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            compute_grid_bfs_next_waypoint,
+            find_best_frontier_bearing,
+        )
+
+        # Realistic 300x460 @ 0.05m map (15m x 23m) with 1.2m corridor + sparse wall speckles + unexplored far end
+        w, h, res = 300, 460, 0.05
+        grid = np.full((h, w), -1, dtype=np.int16)
+        grid[30:380, 138:162] = 0    # 1.20m wide free corridor (24 cells wide)
+        grid[30:380, 137] = 100      # Left wall
+        grid[30:380, 162] = 100      # Right wall
+        grid[29, 137:163] = 100      # Back wall
+        # Inject realistic SLAM speckle cells inside corridor (would pinch old step=2, pad=3 BFS!)
+        grid[140, 148] = 100
+        grid[210, 152] = 100
+        grid[290, 146] = 100
+
+        glist = grid.ravel().tolist()
+        for ry in (-6.0, -3.0, 0.0, 3.0):
+            f_res = find_best_frontier_bearing(
+                glist, w, h, res, (-7.5, -10.0), (0.0, ry, math.pi / 2.0), return_waypoint=True
+            )
+            self.assertIsNotNone(f_res)
+            fx, fy, _, wp_dijk = f_res
+            self.assertIsNotNone(wp_dijk)
+            wp_bfs = compute_grid_bfs_next_waypoint(glist, w, h, res, (-7.5, -10.0), (0.0, ry), (fx, fy))
+            self.assertIsNotNone(wp_bfs)
+
+    def test_loop_return_closes_unconditionally_at_start_even_below_loop_return_dist(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import should_close_loop_return
+
+        # Reproduces the Dec 12 16:45 bug where reach=5.63m (< 18m) returned to 0.46m from start_xy
+        # and previously spun forever instead of closing the loop!
+        self.assertTrue(should_close_loop_return(True, False, (5.77, 1.10), (6.15, 0.84)))
+        self.assertFalse(should_close_loop_return(True, False, (2.00, 1.10), (6.15, 0.84)))
+        self.assertFalse(should_close_loop_return(False, False, (6.15, 0.84), (6.15, 0.84)))
+        self.assertFalse(should_close_loop_return(True, True, (6.15, 0.84), (6.15, 0.84)))
+
+    def test_frontier_t_disc_outward_push_and_40m_max_dist(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+
+        # 300x60 grid @ 0.1m (30m long corridor, x in [0, 30]): robot at x=2.0m,
+        # mapped to x=25.0m with unknown (-1) at x > 25.0m (23.0m away > old 18.0m cap!).
+        w, h, res = 300, 60, 0.1
+        grid = np.full((h, w), -1, dtype=np.int16)
+        grid[20:40, 10:250] = 0
+        grid[19, 10:250] = 100
+        grid[40, 10:250] = 100
+        grid[19:41, 9] = 100
+
+        vt = [(float(x), 3.0) for x in range(2, 22, 2)]  # T1..T10 along visited corridor
+        pick = find_best_frontier_bearing(
+            grid.ravel().tolist(),
+            w,
+            h,
+            res,
+            (0.0, 0.0),
+            (2.0, 3.0, 0.0),
+            visited_targets=vt,
+            return_waypoint=True,
+        )
+        self.assertIsNotNone(pick)
+        fx, fy, _, wp = pick
+        self.assertGreater(fx, 23.0)  # Reaches beyond old 18.0m cap to far corridor end!
+        self.assertIsNotNone(wp)
+
+    def test_door_verify_controller_two_views_fresh_vlm_no_deadlock_and_reject_closed(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorVerifyController, extract_vlm_guidance
+
+        door = {
+            "queue_id": 1,
+            "door_xy": (1.0, 0.0),
+            "approach_xy": (0.1, 0.0),
+            "target_xy": (2.55, 0.0),
+            "door_normal_yaw": 0.0,
+            "material": "unknown",
+            "crossed_before": False,
+            "glass_suspect": False,
+        }
+        open_gap = {"gap_found": True, "gap_width_m": 0.90, "narrow_front_m": 2.4, "front_bumper_blocked": False}
+        now_u = 1700000000.0
+        vlm_open = extract_vlm_guidance(
+            {
+                "timestamp": now_u,
+                "projected_objects": [
+                    {"label": "door", "state": "open", "material": "solid", "x_norm": 0.50, "dist_m": 1.1, "confidence": 0.93}
+                ],
+            },
+            now_unix=now_u,
+        )
+        self.assertEqual(vlm_open["front_door_state"], "open")
+        self.assertEqual(vlm_open["front_door_material"], "solid")
+
+        ctrl = DoorVerifyController()
+        # 1. Far from staging -> APPROACHING
+        r0 = ctrl.step(door, (-2.0, 0.0, 0.0), 10.0, vlm_seq=5, vlm_guidance=vlm_open, doorway_gap=open_gap)
+        self.assertEqual(r0["status"], "APPROACHING")
+        # 2. At staging, misaligned -> ALIGNING
+        r1 = ctrl.step(door, (0.1, 0.0, 1.2), 11.0, vlm_seq=5, vlm_guidance=vlm_open, doorway_gap=open_gap)
+        self.assertEqual(r1["status"], "ALIGNING")
+        # 3. Aligned -> REQUEST_VLM (await_seq_target=5)
+        r2 = ctrl.step(door, (0.1, 0.0, 0.0), 12.0, vlm_seq=5, vlm_guidance=vlm_open, doorway_gap=open_gap)
+        self.assertEqual(r2["status"], "REQUEST_VLM")
+        # 4. Stale vlm_seq=5 -> WAITING_VLM (NEVER reads stale frame!)
+        r3 = ctrl.step(door, (0.1, 0.0, 0.0), 12.5, vlm_seq=5, vlm_guidance=vlm_open, doorway_gap=open_gap)
+        self.assertEqual(r3["status"], "WAITING_VLM")
+        # 5. Fresh View 1 (vlm_seq=6) -> requires 2nd view on first crossing -> SHIFTING_VIEW_2
+        r4 = ctrl.step(door, (0.1, 0.0, 0.0), 13.0, vlm_seq=6, vlm_guidance=vlm_open, doorway_gap=open_gap)
+        self.assertEqual(r4["status"], "SHIFTING_VIEW_2")
+        # 6. Shifted +12 deg -> REQUEST_VLM for View 2
+        r5 = ctrl.step(door, (0.1, 0.0, math.radians(12.0)), 14.0, vlm_seq=6, vlm_guidance=vlm_open, doorway_gap=open_gap)
+        self.assertEqual(r5["status"], "REQUEST_VLM")
+        # 7. Fresh View 2 (vlm_seq=7) -> PASS!
+        r6 = ctrl.step(door, (0.1, 0.0, math.radians(12.0)), 15.0, vlm_seq=7, vlm_guidance=vlm_open, doorway_gap=open_gap)
+        self.assertEqual(r6["status"], "PASS")
+
+        # Closed glass door on View 1 -> immediate REJECT + GLASS_CLOSED virtual wall!
+        vlm_glass = extract_vlm_guidance(
+            {
+                "timestamp": now_u,
+                "projected_objects": [
+                    {"label": "glass_door", "state": "closed", "x_norm": 0.50, "dist_m": 1.1, "confidence": 0.91}
+                ],
+            },
+            now_unix=now_u,
+        )
+        ctrl2 = DoorVerifyController()
+        self.assertEqual(ctrl2.step(door, (0.1, 0.0, 0.0), 20.0, vlm_seq=10, vlm_guidance=vlm_open, doorway_gap=open_gap)["status"], "REQUEST_VLM")
+        r_rej = ctrl2.step(door, (0.1, 0.0, 0.0), 21.0, vlm_seq=11, vlm_guidance=vlm_glass, doorway_gap=open_gap)
+        self.assertEqual(r_rej["status"], "REJECT")
+        self.assertTrue(r_rej["stamp_virtual_wall"])
+        self.assertEqual(r_rej["virtual_wall_kind"], "GLASS_CLOSED")
 
 
 if __name__ == "__main__":

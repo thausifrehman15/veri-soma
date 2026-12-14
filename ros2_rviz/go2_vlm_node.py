@@ -408,6 +408,53 @@ def get_object_3d_box_spec(
     return 0.42, 0.42, 0.48, 0.24, (0.25, 0.88, 0.78), 0.24, 0.026
 
 
+def compute_vlm_floor_path_ray(
+    pose_xy_yaw: Tuple[float, float, float],
+    floor_path: Optional[Dict[str, Any]],
+    min_area_frac: float = 0.15,
+    max_len_m: float = 3.2,
+) -> Optional[Dict[str, Any]]:
+    """Compute a 3D map-frame directional ray for Qwen3-VL's detected navigable floor_path.
+
+    Returns ``None`` when no walkable floor_path polygon above ``min_area_frac`` is present,
+    otherwise returns start/end XY points, world yaw, length, and area percentage for Foxglove 3D.
+    """
+    if not isinstance(floor_path, dict):
+        return None
+    try:
+        area = float(floor_path.get("polygon_area_fraction") or 0.0)
+    except (TypeError, ValueError):
+        area = 0.0
+    if area < float(min_area_frac):
+        return None
+    # Derive horizontal bearing from polygon centroid (or bbox_normalized center) using 64 deg camera HFOV
+    x_center = 0.5
+    poly = floor_path.get("polygon_normalized")
+    if isinstance(poly, (list, tuple)) and len(poly) >= 3:
+        xs = [float(p[0]) for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if xs:
+            x_center = sum(xs) / float(len(xs))
+    else:
+        bb = floor_path.get("bbox_normalized")
+        if isinstance(bb, (list, tuple)) and len(bb) == 4:
+            x_center = 0.5 * (float(bb[0]) + float(bb[2]))
+    bearing_cam_rad = (0.5 - max(0.0, min(1.0, x_center))) * math.radians(64.0)
+    rx, ry, ryaw = float(pose_xy_yaw[0]), float(pose_xy_yaw[1]), float(pose_xy_yaw[2])
+    world_yaw = ryaw + bearing_cam_rad
+    ray_len = max(1.2, min(float(max_len_m), 1.0 + area * 4.5))
+    sx = rx + 0.35 * math.cos(world_yaw)
+    sy = ry + 0.35 * math.sin(world_yaw)
+    ex = rx + ray_len * math.cos(world_yaw)
+    ey = ry + ray_len * math.sin(world_yaw)
+    return {
+        "start_xy": (sx, sy),
+        "end_xy": (ex, ey),
+        "world_yaw": world_yaw,
+        "length_m": ray_len,
+        "area_pct": round(area * 100.0, 1),
+    }
+
+
 def render_soma_hud_bgr(
     jpeg_bytes: bytes,
     imu: IMUStatus,
@@ -598,6 +645,7 @@ class Go2SomaVLMNode(Node):
         self._last_geo: GeoStatus = GeoStatus()
         self._inferring = False
         self._last_slip_stamp_mono: float = 0.0
+        self._last_hud_mono: float = 0.0
         self._last_pathway_mono: float = 0.0
         self._last_pathway_save_mono: float = 0.0
         self._last_metric_log_mono: float = 0.0
@@ -658,7 +706,12 @@ class Go2SomaVLMNode(Node):
         self.pub_aruco_markers_mirror = self.create_publisher(MarkerArray, "/go2/aruco_markers", 10)
         self.pub_fused_map = self.create_publisher(OccupancyGrid, "/go2/fused_map", map_qos)
         self.pub_headlight = self.create_publisher(Int32, "/go2/headlight_brightness", 10)
-        self.pub_hud_img = self.create_publisher(CompressedImage, "/go2/vlm/annotated_image/compressed", sensor_qos)
+        hud_qos = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=2,
+        )
+        self.pub_hud_img = self.create_publisher(CompressedImage, "/go2/vlm/annotated_image/compressed", hud_qos)
         self.pub_goal = self.create_publisher(PoseStamped, "/goal_pose", 10)
         self.pub_cmd_vel = self.create_publisher(Twist, "/cmd_vel", 10)
         self._nav_client = (
@@ -670,7 +723,7 @@ class Go2SomaVLMNode(Node):
         self._check_backend_ready()
         self.create_timer(0.25, self._cognitive_tick_cb, callback_group=self._cb_timers)  # 4 Hz cognitive fusion + HUD loop
         self.create_timer(1.0, self._publish_markers_cb, callback_group=self._cb_timers)
-        self.create_timer(2.0, self._publish_fused_map_cb, callback_group=self._cb_timers)
+        self.create_timer(1.0, self._publish_fused_map_cb, callback_group=self._cb_timers)
 
         self._worker = threading.Thread(target=self._vlm_worker_loop, daemon=True)
         self._worker.start()
@@ -867,6 +920,30 @@ class Go2SomaVLMNode(Node):
                 )
             except Exception as exc:
                 self.get_logger().error(f"[DOOR/WALL-GAP] Failed to mark open door: {exc}")
+            return
+        if low == "__mark_closed_door__" and isinstance(payload_obj, dict) and payload_obj.get("door_xy"):
+            try:
+                dxy = payload_obj["door_xy"]
+                axy = payload_obj.get("approach_xy") or dxy
+                kind = str(payload_obj.get("kind") or "CLOSED_DOOR")
+                lbl = "glass_door" if "glass" in kind.lower() else "door"
+                with self._lock:
+                    lm = self.sem_map.upsert_landmark(
+                        label=lbl,
+                        obj_xy=(float(dxy[0]), float(dxy[1])),
+                        robot_xy=(float(axy[0]), float(axy[1])),
+                        confidence=0.90,
+                        state="closed",
+                        notes=f"nav2_explorer_{kind.lower()}",
+                        dist_source="lidar_fused",
+                    )
+                    self.sem_map.save()
+                self._publish_fused_map_cb()
+                self.get_logger().info(
+                    f"[DOOR/VIRTUAL-WALL] Marked {kind} ({lbl}) #{lm.get('id')} at ({float(dxy[0]):+.2f}, {float(dxy[1]):+.2f}) on /go2/fused_map."
+                )
+            except Exception as exc:
+                self.get_logger().error(f"[DOOR/VIRTUAL-WALL] Failed to mark closed door: {exc}")
             return
         if low in ("__explore_scan__", "explore_scan", "scan"):
             with self._lock:
@@ -1266,11 +1343,18 @@ class Go2SomaVLMNode(Node):
                     f"[HEADLIGHT] {'Dark hallway' if new_on else 'Bright area'} (luma={luma}) -> Go2 LED headlight {'ON (8/10)' if new_on else 'OFF (0/10)'}."
                 )
 
-        # Publish annotated VERI-SOMA HUD video stream whenever Foxglove/RViz subscribes
-        if self.pub_hud_img.get_subscription_count() > 0:
+        # Always publish annotated VERI-SOMA HUD video stream at 2 Hz with RELIABLE QoS so Foxglove Studio
+        # never misses 2D boxes + cyan floor_path polygon due to late subscription or BEST_EFFORT mismatch.
+        if (now_m - self._last_hud_mono) >= 0.50:
+            self._last_hud_mono = now_m
             hud_bgr = render_soma_hud_bgr(jpeg, imu, geo, dec, vlm_parsed, lat_ms, self.args.model, inferring)
-            if hud_bgr is not None:
-                self.pub_hud_img.publish(numpy_bgr_to_compressed_image(hud_bgr, self.get_clock().now().to_msg(), "front_camera"))
+            if hud_bgr is not None and rclpy.ok() and not self._stop_event.is_set():
+                try:
+                    self.pub_hud_img.publish(
+                        numpy_bgr_to_compressed_image(hud_bgr, self.get_clock().now().to_msg(), "front_camera")
+                    )
+                except Exception:
+                    pass
 
         # Body-to-mind loop: stamp felt IMU slip onto the shared map automatically
         if imu.slip_detected and frame == "map" and (now_m - self._last_slip_stamp_mono) > 6.0:
@@ -1348,6 +1432,7 @@ class Go2SomaVLMNode(Node):
                 scan_msg = self._scan_msg
                 amcl_cov = dict(self._amcl_cov) if self._amcl_cov else None
                 aruco_ids = list(self._aruco_ids)
+                act_v = self._actual_vel
                 if task is not None:
                     self._inferring = True
 
@@ -1502,6 +1587,12 @@ class Go2SomaVLMNode(Node):
                                             f"pairs={se2['num_pairs']})"
                                         )
                                         map_changed = True
+                                is_stationary_shot = (
+                                    abs(float(act_v[0])) < 0.05
+                                    and abs(float(act_v[1])) < 0.05
+                                    and abs(float(act_v[2])) < 0.08
+                                    and abs(float(imu.gyro_norm_rps)) < 0.12
+                                )
                                 entry = self.sem_map.upsert_landmark(
                                     label=lbl,
                                     obj_xy=(mx, my),
@@ -1514,6 +1605,7 @@ class Go2SomaVLMNode(Node):
                                     glass_suspect=bool(obj.get("glass_suspect", False)),
                                     door_state_source=str(obj.get("door_state_source", "")),
                                     door_material=str(obj.get("door_material", "")),
+                                    stationary_confirm=is_stationary_shot,
                                 )
                             is_pending = bool(entry.get("pending_confirmation"))
                             if is_pending:
@@ -1594,12 +1686,26 @@ class Go2SomaVLMNode(Node):
                     {
                         "id": int(lm["id"]),
                         "position_xy": list(lm["position_xy"]),
+                        "pos": list(lm["position_xy"]),
                         "approach_xy": list(lm.get("approach_xy") or lm["position_xy"]),
                         "state": str(lm.get("state", "open")),
                     }
                     for lm in self.sem_map.landmarks
                     if str(lm.get("category") or classify_object_category(str(lm.get("label", "")))).lower() == "door"
                     and str(lm.get("state", "")).lower() == "open"
+                ]
+                known_closed_doors = [
+                    {
+                        "id": int(lm["id"]),
+                        "position_xy": list(lm["position_xy"]),
+                        "pos": list(lm["position_xy"]),
+                        "label": str(lm.get("label", "door")),
+                        "state": str(lm.get("state", "closed")),
+                        "glass_suspect": bool(lm.get("glass_suspect", False)),
+                    }
+                    for lm in self.sem_map.landmarks
+                    if str(lm.get("category") or classify_object_category(str(lm.get("label", "")))).lower() == "door"
+                    and str(lm.get("state", "")).lower() != "open"
                 ]
                 scene_payload = {
                     "vlm_seq": call_num,
@@ -1620,15 +1726,19 @@ class Go2SomaVLMNode(Node):
                     "projected_objects": projected_objs,
                     "vlm_obstacles": vlm_obstacles,
                     "known_open_doors": known_open_doors,
+                    "known_closed_doors": known_closed_doors,
+                    "pending_hold_count": len(pending_tags),
+                    "num_landmarks": len(self.sem_map.landmarks),
                     "floor_path": parsed.get("floor_path"),
                     "pathways": self.sem_map.pathways,
                     "room_zones": self.sem_map.room_zones,
                     "visual_alignment": self.visual_loop.estimate_current_alignment(),
                     "hazards": parsed.get("hazards") or [],
                 }
-                s_msg = String()
-                s_msg.data = json.dumps(scene_payload)
-                self.pub_scene.publish(s_msg)
+                if rclpy.ok() and not self._stop_event.is_set():
+                    s_msg = String()
+                    s_msg.data = json.dumps(scene_payload)
+                    self.pub_scene.publish(s_msg)
 
                 # Stage timestamped VLM & cognitive oversight event (archived only upon map save)
                 try:
@@ -2089,9 +2199,7 @@ class Go2SomaVLMNode(Node):
         self.pub_status.publish(msg)
 
     def _publish_markers_cb(self) -> None:
-        sub_vlm = self.pub_markers.get_subscription_count() > 0
-        sub_mirror = self.pub_aruco_markers_mirror.get_subscription_count() > 0
-        if not sub_vlm and not sub_mirror:
+        if not rclpy.ok() or self._stop_event.is_set():
             return
         now = self.get_clock().now().to_msg()
         arr = MarkerArray()
@@ -2100,6 +2208,7 @@ class Go2SomaVLMNode(Node):
             dec = self._last_decision
             geo = self._last_geo
             inferring = self._inferring
+            vlm_parsed = self._last_vlm_parsed
 
         # 1. Always-visible floating VERI-SOMA 3D badge above the robot so Foxglove 3D shows live status immediately
         m_frame = geo.frame or "map"
@@ -2410,10 +2519,52 @@ class Go2SomaVLMNode(Node):
             htxt.text = f"! {hz['hazard_type']} [{hz.get('source', 'vlm')}]"
             arr.markers.append(htxt)
 
-        if sub_vlm:
+        # 6. Live 3D VLM navigable floor_path directional arrow on the SLAM map
+        fp_ray = compute_vlm_floor_path_ray(
+            (float(geo.x), float(geo.y), float(geo.yaw)),
+            (vlm_parsed or {}).get("floor_path") if isinstance(vlm_parsed, dict) else None,
+        )
+        fp_arrow = Marker()
+        fp_arrow.header.stamp = now
+        fp_arrow.header.frame_id = m_frame
+        fp_arrow.ns = "vlm_floor_path"
+        fp_arrow.id = 1
+        fp_arrow.type = Marker.ARROW
+        fp_lbl = Marker()
+        fp_lbl.header.stamp = now
+        fp_lbl.header.frame_id = m_frame
+        fp_lbl.ns = "vlm_floor_path"
+        fp_lbl.id = 2
+        fp_lbl.type = Marker.TEXT_VIEW_FACING
+        if fp_ray is not None:
+            fp_arrow.action = Marker.ADD
+            fp_arrow.points = [
+                Point(x=float(fp_ray["start_xy"][0]), y=float(fp_ray["start_xy"][1]), z=0.06),
+                Point(x=float(fp_ray["end_xy"][0]), y=float(fp_ray["end_xy"][1]), z=0.06),
+            ]
+            fp_arrow.scale.x = 0.14  # shaft diameter
+            fp_arrow.scale.y = 0.30  # head diameter
+            fp_arrow.scale.z = 0.35  # head length
+            fp_arrow.color.r, fp_arrow.color.g, fp_arrow.color.b, fp_arrow.color.a = 0.05, 0.85, 0.95, 0.85
+            fp_lbl.action = Marker.ADD
+            fp_lbl.pose.position.x = float(fp_ray["end_xy"][0])
+            fp_lbl.pose.position.y = float(fp_ray["end_xy"][1])
+            fp_lbl.pose.position.z = 0.28
+            fp_lbl.pose.orientation.w = 1.0
+            fp_lbl.scale.z = 0.15
+            fp_lbl.color.r, fp_lbl.color.g, fp_lbl.color.b, fp_lbl.color.a = 0.25, 0.95, 1.0, 0.95
+            fp_lbl.text = f"VLM FLOOR PATH ({fp_ray['area_pct']:.0f}%)"
+        else:
+            fp_arrow.action = Marker.DELETE
+            fp_lbl.action = Marker.DELETE
+        arr.markers.append(fp_arrow)
+        arr.markers.append(fp_lbl)
+
+        try:
             self.pub_markers.publish(arr)
-        if sub_mirror:
             self.pub_aruco_markers_mirror.publish(arr)
+        except Exception:
+            pass
 
     def _publish_fused_map_cb(self) -> None:
         with self._lock:
@@ -2433,12 +2584,40 @@ class Go2SomaVLMNode(Node):
             hazards,
             pathways=pathways,
         )
+        # Keep Go2's own live 0.32 m center footprint free (0) so a nearby VLM table/chair stamp
+        # can never lock SmacPlanner2D in "Starting point in lethal space!"
+        try:
+            p_frame, r_x, r_y, _ = self._lookup_pose()
+            if p_frame == "map":
+                w_m = int(src.info.width)
+                h_m = int(src.info.height)
+                res_m = float(src.info.resolution)
+                ox_m = float(src.info.origin.position.x)
+                oy_m = float(src.info.origin.position.y)
+                rc = int(math.floor((r_x - ox_m) / res_m))
+                rr = int(math.floor((r_y - oy_m) / res_m))
+                rad_c = max(1, int(math.ceil(0.32 / res_m)))
+                for yy in range(max(0, rr - rad_c), min(h_m, rr + rad_c + 1)):
+                    row_off = yy * w_m
+                    for xx in range(max(0, rc - rad_c), min(w_m, rc + rad_c + 1)):
+                        if (xx - rc) ** 2 + (yy - rr) ** 2 <= rad_c * rad_c:
+                            idx = row_off + xx
+                            # Preserve solid raw SLAM walls (src.data == 100), clear VLM-stamped cells under Go2
+                            if int(src.data[idx]) < 80 and int(fused_data[idx]) >= 50:
+                                fused_data[idx] = 0
+        except Exception:
+            pass
         out = OccupancyGrid()
         out.header = src.header
         out.header.stamp = self.get_clock().now().to_msg()
         out.info = src.info
         out.data = fused_data
-        self.pub_fused_map.publish(out)
+        if not rclpy.ok() or self._stop_event.is_set():
+            return
+        try:
+            self.pub_fused_map.publish(out)
+        except Exception:
+            pass
 
     def destroy_node(self) -> None:
         self._stop_event.set()

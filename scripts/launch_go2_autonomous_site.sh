@@ -85,8 +85,10 @@ for i in $(seq 1 45); do
 done
 
 echo "3/3 Launching two_phase autonomous explorer (auto-saving to maps/${SITE_NAME} on completion)..."
+echo "    Full per-state log: /tmp/go2_active_run_logs/explorer_states.log"
+echo "    Console mirror log: /tmp/go2_site_launch_logs/explorer.log"
 python3 "${REPO_ROOT}/ros2_rviz/go2_vlm_explorer.py" \
     --explore-strategy two_phase \
     --min-battery-soc 5.0 \
     --auto-save-map "${SITE_NAME}" \
-    "$@"
+    "$@" 2>&1 | tee /tmp/go2_site_launch_logs/explorer.log

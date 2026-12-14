@@ -23,7 +23,7 @@ import numpy as np
 import yaml
 
 DEFAULT_STAGING_DIR = Path(os.environ.get("GO2_RUN_LOG_STAGING_DIR", "/tmp/go2_active_run_logs"))
-STAGED_FILES = ("vlm_events.jsonl", "lidar_imu_metrics.jsonl", "explorer_events.jsonl")
+STAGED_FILES = ("vlm_events.jsonl", "lidar_imu_metrics.jsonl", "explorer_events.jsonl", "explorer_states.log")
 
 
 def append_jsonl(path: Path, record: Dict[str, Any]) -> None:

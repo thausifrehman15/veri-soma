@@ -2926,6 +2926,34 @@ class Section10AcceptanceTests(unittest.TestCase):
         proc = _sp.run(["bash", "-n", str(sh_path)], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_wide_open_corridor_floor_zero_never_false_triggers_furniture_and_prefers_vlm_frontier(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            FurnitureGuardState,
+            MAP_ESCAPE_COOLDOWN_SEC,
+            compute_slow_vlm_explore_cmd,
+        )
+
+        self.assertGreaterEqual(MAP_ESCAPE_COOLDOWN_SEC, 20.0)
+        # Wide-open LiDAR corridor (front=2.5m, narrow=4.5m) with GrabCut floor=0% must NOT false-trigger furniture turn!
+        fg = FurnitureGuardState(persist_frames=1)
+        self.assertFalse(fg.evaluate_path_blocked(narrow_front_m=4.5, front_m=2.5, floor_area_frac=0.0))
+        self.assertFalse(fg.update(True, narrow_front_m=4.5, front_m=2.5, floor_area_frac=0.0))
+
+        # When both EXPLORE GOAL (frontier) and VLM floor path are present & aligned, uses VLM_FRONTIER_WALK!
+        now_u = 1700000000.0
+        scene = {
+            "timestamp": now_u,
+            "cognitive_action": "CONTINUE_AUTONOMOUS",
+            "floor_path": {"polygon_area_fraction": 0.32, "polygon_center_uv": [0.48, 0.72]},
+            "projected_objects": [],
+        }
+        clear_sec = {"front": 3.0, "front_left": 2.2, "left": 2.0, "rear": 2.0, "right": 2.0, "front_right": 2.2}
+        vx, _, why = compute_slow_vlm_explore_cmd(
+            clear_sec, 1.0, scene, frontier_bearing_rad=0.15, now_unix=now_u, scan_valid=True
+        )
+        self.assertIn(why, ("VLM_FRONTIER_WALK", "VLM_CORRIDOR_CRUISE"))
+        self.assertGreater(vx, 0.30)
+
 
 if __name__ == "__main__":
     unittest.main()

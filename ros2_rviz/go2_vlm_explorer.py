@@ -118,6 +118,7 @@ MACRO_WARMUP_SEC = 25.0
 GLOBAL_MIN_BATTERY_SOC_PCT = 5.0
 MAP_ESCAPE_MAX_SEC = 14.0
 MAP_ESCAPE_ARRIVE_RADIUS_M = 0.75
+MAP_ESCAPE_COOLDOWN_SEC = 25.0
 
 
 def estimate_door_normal_yaw(
@@ -307,17 +308,26 @@ class FurnitureGuardState:
         self._blocked_streak: int = 0
 
     def evaluate_path_blocked(self, narrow_front_m: float, front_m: float, floor_area_frac: float) -> bool:
-        """Single boolean definition of path_blocked with hysteresis."""
+        """Single boolean definition of path_blocked with hysteresis.
+
+        When LiDAR clearly proves a wide-open corridor ahead (narrow >= 2.50m AND front >= 1.80m),
+        a GrabCut floor=0% dropout alone does not trigger a false furniture stop.
+        """
+        nf = float(narrow_front_m)
+        fr = float(front_m)
+        fl = float(floor_area_frac)
+        if nf >= 2.50 and fr >= 1.80:
+            return False
         if self.active:
             return (
-                float(narrow_front_m) < self.release_narrow_m
-                or float(front_m) < self.release_front_m
-                or float(floor_area_frac) < self.release_floor_frac
+                nf < self.release_narrow_m
+                or fr < self.release_front_m
+                or fl < self.release_floor_frac
             )
         return (
-            float(narrow_front_m) < self.block_narrow_m
-            or float(front_m) < self.block_front_m
-            or float(floor_area_frac) < self.block_floor_frac
+            nf < self.block_narrow_m
+            or fr < self.block_front_m
+            or fl < self.block_floor_frac
         )
 
     def update(self, vlm_furniture_blocking: bool, narrow_front_m: float, front_m: float, floor_area_frac: float) -> bool:
@@ -697,7 +707,7 @@ def find_map_escape_anchor(
     *,
     trail_xy: Sequence[Tuple[float, float]] = (),
     visited_targets: Sequence[Tuple[float, float]] = (),
-    min_escape_dist_m: float = 1.5,
+    min_escape_dist_m: float = 2.0,
     max_escape_dist_m: float = 6.5,
     min_clearance_m: float = 0.55,
     lookahead_m: float = 1.4,
@@ -770,11 +780,7 @@ def find_map_escape_anchor(
                 continue
             wx = ox + (c + 0.5) * eff_res
             wy = oy + (r + 0.5) * eff_res
-            bonus = 0.0
-            if ref_arr is not None and ref_arr.size:
-                if float(np.min(np.hypot(wx - ref_arr[:, 0], wy - ref_arr[:, 1]))) <= 1.2:
-                    bonus = 0.8
-            score = 2.5 * min(clr, 2.0) - 0.30 * d + bonus
+            score = 2.5 * min(clr, 2.0) - 0.25 * d
             if clr >= float(min_clearance_m):
                 if best_strict is None or score > best_strict[0]:
                     best_strict = (score, (r, c), (round(wx, 2), round(wy, 2)))
@@ -3196,27 +3202,26 @@ def compute_slow_vlm_explore_cmd(
         else:
             target_b = door_b
         mode = "OPEN_DOOR_ENTRY"
+    elif strong_vlm_corridor and frontier_bearing_rad is not None and abs(_wrap_pi(frontier_bearing_rad - floor_b)) <= 0.90:
+        target_b = 0.50 * frontier_bearing_rad + 0.50 * floor_b
+        mode = "VLM_CORRIDOR_CRUISE"
     elif not forward_is_visited and strong_vlm_corridor and narrow_front >= 1.60 and (frontier_bearing_rad is None or abs(frontier_bearing_rad) > 0.70):
-        # Complete the full straight UNVISITED hallway ahead instead of turning around mid-corridor!
-        # Dynamically blend VLM floor center with LiDAR left/right wall centering.
+        # Complete the full straight UNVISITED hallway ahead using VLM floor center + LiDAR wall centering
         wall_center_b = max(-0.22, min(0.22, (min(left, 3.0) - min(right, 3.0)) * 0.14))
         target_b = 0.65 * floor_b + 0.35 * wall_center_b
         mode = "VLM_CORRIDOR_CRUISE"
     elif not forward_is_visited and clear_lidar_corridor_ahead and (frontier_bearing_rad is None or abs(frontier_bearing_rad) > 0.85):
         target_b = long_lidar_bearing_rad
         mode = "LONG_LIDAR_EXPLORE"
-    elif strong_vlm_corridor and frontier_bearing_rad is not None and abs(_wrap_pi(frontier_bearing_rad - floor_b)) <= 0.90:
-        target_b = 0.45 * frontier_bearing_rad + 0.55 * floor_b
-        mode = "VLM_CORRIDOR_CRUISE"
-    elif not forward_is_visited and strong_vlm_corridor and (frontier_bearing_rad is None or abs(frontier_bearing_rad) > 0.95):
-        target_b = floor_b
-        mode = "VLM_CORRIDOR_CRUISE"
     elif frontier_bearing_rad is not None and floor_b is not None and abs(_wrap_pi(frontier_bearing_rad - floor_b)) <= 1.05:
         target_b = 0.55 * frontier_bearing_rad + 0.45 * floor_b
         mode = "VLM_FRONTIER_WALK"
     elif frontier_bearing_rad is not None:
         target_b = frontier_bearing_rad
         mode = "FRONTIER_WALK"
+    elif not forward_is_visited and strong_vlm_corridor:
+        target_b = floor_b
+        mode = "VLM_CORRIDOR_CRUISE"
     elif long_lidar_bearing_rad is not None:
         target_b = long_lidar_bearing_rad
         mode = "LONG_LIDAR_EXPLORE"
@@ -3413,10 +3418,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self._recovery_until_mono: float = 0.0
             self._escape_anchor_xy: Optional[Tuple[float, float]] = None
             self._escape_until_mono: float = 0.0
+            self._last_escape_mono: float = -999.0
             self._overhead_blocked: bool = False
             self._overhead_streak: int = 0
             self._fused_blocked_streak: int = 0
             self._auto_save_started: bool = False
+            self._state_log_path: Path = DEFAULT_STAGING_DIR / "explorer_states.log"
+            try:
+                self._state_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self._state_log_path.open("a", encoding="utf-8") as sf:
+                    sf.write(
+                        f"=== EXPLORER SESSION START {time.strftime('%Y-%m-%d %H:%M:%S')} "
+                        f"strategy={self._explore_strategy} max_vx={args.max_vx} budget={args.max_duration_sec}s ===\n"
+                    )
+            except OSError:
+                pass
 
             self._last_logged_reason = ""
             self._last_log_mono = 0.0
@@ -3757,6 +3773,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     self._overhead_streak = (self._overhead_streak + 1) if blk else 0
                     self._overhead_blocked = self._overhead_streak >= 2
 
+        def _log_state_line(self, line: str) -> None:
+            try:
+                self._state_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self._state_log_path.open("a", encoding="utf-8") as sf:
+                    sf.write(line + "\n")
+            except OSError:
+                pass
+
         def _trigger_map_escape(
             self,
             pose: Tuple[float, float, float],
@@ -3765,15 +3789,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             *,
             reason: str,
             need_reverse: bool = False,
+            force: bool = False,
         ) -> Optional[Tuple[float, float]]:
             """Use the live generating map to pick a wide-open escape anchor and route Go2 out of a trap."""
+            with self._lock:
+                if self._escape_anchor_xy is not None:
+                    return self._escape_anchor_xy
+                if (not force) and (now_mono - self._last_escape_mono) < MAP_ESCAPE_COOLDOWN_SEC:
+                    return None
+                self._last_escape_mono = now_mono
             rx, ry = float(pose[0]), float(pose[1])
             with self._lock:
                 trail_snap = list(self._trail_xy)
                 vt_snap = [(float(t["x"]), float(t["y"])) for t in self._visited_targets]
                 self._skipped_frontiers.append(((rx, ry), now_mono + 90.0))
-                if self._frontier_xy is not None:
-                    self._skipped_frontiers.append((self._frontier_xy, now_mono + 90.0))
+                if reason.startswith("dwell") and self._frontier_xy is not None:
+                    self._skipped_frontiers.append((self._frontier_xy, now_mono + 60.0))
                     self._frontier_xy = None
                     self._frontier_avoid_hits = 0
                 self._visit_counts[(int(math.floor(rx)), int(math.floor(ry)))] = (
@@ -3812,6 +3843,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "from_xy": [round(rx, 2), round(ry, 2)],
                     "anchor_xy": [round(anchor[0], 2), round(anchor[1], 2)],
                 })
+                self._log_state_line(
+                    f"{time.strftime('%H:%M:%S')} | EVENT=MAP_ESCAPE_START | trigger={reason} | "
+                    f"from=({rx:+.2f},{ry:+.2f}) -> anchor=({anchor[0]:+.2f},{anchor[1]:+.2f})"
+                )
                 self.get_logger().warning(
                     f"[EXPLORE/ESCAPE] Triggered ({reason}) near ({rx:+.1f}, {ry:+.1f}) — routing via live map to open anchor ({anchor[0]:+.1f}, {anchor[1]:+.1f})!"
                 )
@@ -4129,17 +4164,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 )
                 in_existing_t = any(math.hypot(rx - vx_t, ry - vy_t) < 2.2 for vx_t, vy_t in visited_target_xys)
                 dwell_rad = 1.8 if in_existing_t else 2.0
-                dwell_lim = 10.0 if in_existing_t else 14.0
+                dwell_lim = 18.0 if in_existing_t else 22.0
                 dwell_triggered = False
-                if self._dwell_anchor_xy is None or math.hypot(rx - self._dwell_anchor_xy[0], ry - self._dwell_anchor_xy[1]) > dwell_rad:
+                # Never accumulate dwell time while intentionally paused for VLM, door verify, active escape, or LOOP_RETURN!
+                dwell_paused = (
+                    self._state == "AWAIT_VLM"
+                    or self._door_verify.phase != "IDLE"
+                    or self._escape_anchor_xy is not None
+                    or self._loop_return_active
+                )
+                if dwell_paused or self._dwell_anchor_xy is None or math.hypot(rx - self._dwell_anchor_xy[0], ry - self._dwell_anchor_xy[1]) > dwell_rad:
                     self._dwell_anchor_xy = (rx, ry)
                     self._dwell_since_mono = now_mono
-                elif (
-                    (now_mono - self._dwell_since_mono) >= dwell_lim
-                    and self._state != "AWAIT_VLM"
-                    and self._door_verify.phase == "IDLE"
-                    and self._escape_anchor_xy is None
-                ):
+                elif (now_mono - self._dwell_since_mono) >= dwell_lim:
                     occ_f = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, (rx, ry))
                     self._frontier_blacklist.record_failure((rx, ry), now_mono, occ_f)
                     if self._frontier_xy is not None:
@@ -4940,6 +4977,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         self._state = "EXECUTE_STRIDE"
                         self._stride_start_mono = now_mono
                         self._stride_start_pose = pose
+                        self._dwell_anchor_xy = (pose[0], pose[1])
+                        self._dwell_since_mono = now_mono
                         self._stride_target_dist = plan_stride_distance_m(front_m, float(vlm_g["floor_area_frac"] or 0.0), args.stride_dist)
                         if timed_out and not got_reply:
                             self.get_logger().warning(f"[EXPLORE] VLM reply timed out after {args.vlm_wait_timeout:.1f}s — proceeding cautiously with LiDAR.")
@@ -5059,9 +5098,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 )
             self._fused_blocked_streak = (self._fused_blocked_streak + 1) if map_fp_blocked else 0
             if ov_blocked_now and esc_anchor_now is None:
-                esc_anchor_now = self._trigger_map_escape(pose, m_any_chk, now_mono, reason="overhead_tabletop", need_reverse=True)
+                esc_anchor_now = self._trigger_map_escape(pose, m_any_chk, now_mono, reason="overhead_tabletop", need_reverse=True, force=True)
                 esc_until_now = now_mono + MAP_ESCAPE_MAX_SEC
-            elif self._fused_blocked_streak >= 4 and esc_anchor_now is None and not in_door_commit:
+            elif self._fused_blocked_streak >= 6 and esc_anchor_now is None and not in_door_commit:
                 self._fused_blocked_streak = 0
                 esc_anchor_now = self._trigger_map_escape(pose, m_any_chk, now_mono, reason="fused_table_trap", need_reverse=False)
                 esc_until_now = now_mono + MAP_ESCAPE_MAX_SEC
@@ -5071,13 +5110,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if esc_anchor_now is not None:
                 d_esc = math.hypot(esc_anchor_now[0] - pose[0], esc_anchor_now[1] - pose[1])
                 if d_esc <= MAP_ESCAPE_ARRIVE_RADIUS_M or now_mono >= esc_until_now:
+                    done_why = "arrived" if d_esc <= MAP_ESCAPE_ARRIVE_RADIUS_M else "timeout"
                     with self._lock:
                         self._escape_anchor_xy = None
+                        self._dwell_anchor_xy = (pose[0], pose[1])
+                        self._dwell_since_mono = now_mono
                     self._latched_turn_dir = 0.0
                     self._latched_uturn = False
-                    self._log_explorer_event({"event_type": "MAP_ESCAPE_DONE", "reason": "arrived" if d_esc <= MAP_ESCAPE_ARRIVE_RADIUS_M else "timeout"})
+                    self._log_explorer_event({"event_type": "MAP_ESCAPE_DONE", "reason": done_why})
+                    self._log_state_line(f"{time.strftime('%H:%M:%S')} | EVENT=MAP_ESCAPE_DONE | reason={done_why} | pose=({pose[0]:+.2f},{pose[1]:+.2f})")
                     self.get_logger().info("[EXPLORE/ESCAPE] Reached open space — resuming autonomous exploration!")
-                    if args.vlm_sync and d_esc <= MAP_ESCAPE_ARRIVE_RADIUS_M:
+                    if args.vlm_sync and done_why == "arrived":
                         self._request_vlm_scan(now_mono)
                 else:
                     esc_wp = esc_anchor_now
@@ -5167,7 +5210,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     self._yaw_flip_times.append(now_mono)
                 self._last_vyaw_sign = cur_sign
                 recent_flips = [t for t in self._yaw_flip_times if (now_mono - t) <= 6.0]
-                if len(recent_flips) >= 3:
+                if len(recent_flips) >= 4:
                     self._yaw_flip_times.clear()
                     with self._lock:
                         if self._active_open_door is not None:
@@ -5188,7 +5231,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         vx, vyaw, reason = 0.0, esc_s * args.max_vyaw, "CORRIDOR_UTURN"
                     ts_pp = time.strftime("%H:%M:%S")
                     self.get_logger().warning(
-                        f"[EXPLORE] [{ts_pp}] Left/right turn ping-pong (3 flips in <6s) — triggered map-guided escape!"
+                        f"[EXPLORE] [{ts_pp}] Left/right turn ping-pong (4 flips in <6s) — triggered escape!"
                     )
             elif abs(vx) >= 0.15:
                 self._last_vyaw_sign = 0.0
@@ -5200,21 +5243,41 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
             if reason != self._last_logged_reason or (now_mono - self._last_stage_log_mono) >= 1.0:
                 self._last_stage_log_mono = now_mono
+                el_s_log = int(max(0.0, now_mono - self._start_mono))
+                dwell_s_log = round(max(0.0, now_mono - self._dwell_since_mono), 1) if self._dwell_since_mono > 0 else 0.0
+                nf_log = round(float(doorway_gap["narrow_front_m"]), 2) if doorway_gap else round(front_m, 2)
+                fp_pct_log = int(round(100.0 * float(vlm_g["floor_area_frac"] or 0.0)))
+                f_log = f"({frontier_xy[0]:+.2f},{frontier_xy[1]:+.2f})" if frontier_xy else "none"
+                d_log = f"({active_door['door_xy'][0]:+.2f},{active_door['door_xy'][1]:+.2f})" if active_door else "none"
+                e_log = f"({esc_anchor_now[0]:+.2f},{esc_anchor_now[1]:+.2f})" if esc_anchor_now else "none"
+                self._log_state_line(
+                    f"{time.strftime('%H:%M:%S')} | +{el_s_log // 60:02d}:{el_s_log % 60:02d} | {self._explore_phase:13s} | "
+                    f"{reason:24s} | pose=({pose[0]:+.2f},{pose[1]:+.2f},{math.degrees(pose[2]):+5.0f}deg) | "
+                    f"cmd=({vx:+.2f},{vyaw:+.2f}) | front={front_m:.2f}m narrow={nf_log:.2f}m | floor={fp_pct_log:2d}% | "
+                    f"dwell={dwell_s_log:4.1f}s | reach={max_reach:.1f}m | vlm#{vlm_seq} | "
+                    f"frontier={f_log} | door={d_log} | esc={e_log} | map_fp={int(map_fp_blocked)} ovhd={int(ov_blocked_now)}"
+                )
                 try:
                     append_jsonl(
                         DEFAULT_STAGING_DIR / "explorer_events.jsonl",
                         {
+                            "phase": self._explore_phase,
                             "reason": reason,
+                            "pose_xy_yaw": [round(float(pose[0]), 2), round(float(pose[1]), 2), round(float(pose[2]), 3)],
                             "cmd_vx": round(float(vx), 3),
                             "cmd_vyaw": round(float(vyaw), 3),
                             "front_m": round(front_m, 3),
                             "narrow_front_m": round(float(doorway_gap["narrow_front_m"]), 3) if doorway_gap else None,
                             "gap_width_m": round(float(doorway_gap["gap_width_m"]), 3) if (doorway_gap and doorway_gap.get("gap_found")) else None,
                             "floor_area_frac": round(float(vlm_g["floor_area_frac"] or 0.0), 3),
+                            "dwell_sec": dwell_s_log,
                             "reach_m": round(max_reach, 2),
                             "vlm_seq": vlm_seq,
                             "frontier_xy": [round(frontier_xy[0], 2), round(frontier_xy[1], 2)] if frontier_xy else None,
                             "open_door_xy": [round(active_door["door_xy"][0], 2), round(active_door["door_xy"][1], 2)] if active_door else None,
+                            "escape_anchor_xy": [round(esc_anchor_now[0], 2), round(esc_anchor_now[1], 2)] if esc_anchor_now else None,
+                            "map_footprint_blocked": bool(map_fp_blocked),
+                            "overhead_blocked": bool(ov_blocked_now),
                             "loop_return": bool(loop_ret),
                         },
                     )

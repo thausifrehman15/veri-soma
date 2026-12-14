@@ -4,6 +4,26 @@
 
 ---
 
+## 2026-12-14 (18:02) — Fix `MAP_ESCAPE` 10s Back-and-Forth Oscillation, Wide-Corridor False Furniture Turns, VLM+Explore Goal Utilization & Full Per-State Log File
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Go2 turned around every few steps (`MAP_ESCAPE` fired 183/504 events in `/tmp/go2_active_run_logs/explorer_events.jsonl`), oscillating `1.5 m` back and forth even during `LOOP_RETURN` and ignoring VLM + `EXPLORE GOAL`. | 1) `_dwell_since_mono` kept counting while stopped in `AWAIT_VLM` (`6–8 s`), so `dwell_10s` fired after 2 steps; `find_map_escape_anchor()` also gave a `+0.8` bonus to walking `1.5 m` backward along `trail_xy`, and arriving didn't reset `_dwell_since_mono`.<br>2) `MAP_ESCAPE` blacklisted the valid `EXPLORE GOAL` (`_frontier_xy`) for `90 s` on every trigger and had no cooldown (`yaw_ping_pong` re-fired 4x in 3s).<br>3) `FurnitureGuardState` triggered `VLM_FURNITURE_AVOID_TURN` in wide-open corridors (`front=2.2–3.3 m, narrow=4.0–8.6 m`) whenever GrabCut briefly reported `floor=0%`. | 1) Paused/reset `_dwell_since_mono` during `AWAIT_VLM`, `DOOR_VERIFY`, active `MAP_ESCAPE`, and `LOOP_RETURN`; raised dwell threshold to `18 s`/`22 s` of actual motion, removed the backward `trail_xy` bonus (`min_escape_dist_m=2.0 m`), and added `MAP_ESCAPE_COOLDOWN_SEC = 25.0 s`.<br>2) Preserved `_frontier_xy` unless `dwell` triggered, restored `4` flips in `6 s` for `yaw_ping_pong`, and prioritized blended `VLM_CORRIDOR_CRUISE` / `VLM_FRONTIER_WALK` (`EXPLORE GOAL` + VLM floor path).<br>3) Ignored `floor=0%` dropouts in `FurnitureGuardState` when LiDAR proves a wide-open corridor (`narrow >= 2.50 m` AND `front >= 1.80 m`). |
+
+### Changes Made
+- **Explorer Oscillation Fix & Full Per-State Logging** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py), [scripts/finalize_run_logs.py](file:///home/unitree/go2_slam_vlm/scripts/finalize_run_logs.py), [scripts/launch_go2_autonomous_site.sh](file:///home/unitree/go2_slam_vlm/scripts/launch_go2_autonomous_site.sh)):
+  - Added `/tmp/go2_active_run_logs/explorer_states.log` recording every state transition and 1 Hz full state snapshot (`phase`, `reason`, `pose`, `cmd`, `front/narrow`, `floor%`, `dwell`, `reach`, `vlm#`, `frontier`, `door`, `esc`, `map_fp`, `ovhd`), archived automatically by `finalize_run_logs.py` and mirrored via `tee /tmp/go2_site_launch_logs/explorer.log`.
+  - Enriched `explorer_events.jsonl` with `phase`, `pose_xy_yaw`, `dwell_sec`, `escape_anchor_xy`, `map_footprint_blocked`, and `overhead_blocked`.
+- **Regression Test & Docs** ([tests/test_go2_vlm_imu.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_vlm_imu.py), [README.md](file:///home/unitree/go2_slam_vlm/README.md)):
+  - Added `test_wide_open_corridor_floor_zero_never_false_triggers_furniture_and_prefers_vlm_frontier`.
+
+### Verification
+- `bash -n scripts/launch_go2_autonomous_site.sh` & `python3 -m py_compile ...`: **PASS**.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **206/206 OK** (`18.421 s`, `0` failures, `0` skipped).
+
+---
+
 ## 2026-12-14 (17:32) — Flat-Floor Multi-Site Autonomy: 3-Layer Under-Table Prevention, Map-Guided Unstuck (`MAP_ESCAPE`), `< 5%` Global Low-Battery Return & Single-Command Site Launcher
 
 ### Changes Made

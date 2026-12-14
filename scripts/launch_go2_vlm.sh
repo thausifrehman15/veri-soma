@@ -21,6 +21,7 @@
 #   ./scripts/launch_go2_vlm.sh --backend mock --mode navigate
 
 set -euo pipefail
+export PYTHONUNBUFFERED=1
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IFACE="${GO2_DDS_IFACE:-enP8p1s0}"

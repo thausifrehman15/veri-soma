@@ -2730,6 +2730,202 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertTrue(r_rej["stamp_virtual_wall"])
         self.assertEqual(r_rej["virtual_wall_kind"], "GLASS_CLOSED")
 
+    def test_3d_lidar_overhead_canopy_detects_tabletop_and_ignores_open_corridor(self) -> None:
+        from ros2_rviz.go2_rviz_bridge import detect_overhead_canopy
+
+        # 1. Open corridor with left/right side walls only (|y| >= 0.7m) -> NOT overhead blocked
+        xs = np.linspace(0.2, 2.5, 40, dtype=np.float32)
+        zs = np.linspace(-0.1, 1.2, 40, dtype=np.float32)
+        left_wall = np.column_stack((xs, np.full_like(xs, 0.75), zs))
+        right_wall = np.column_stack((xs, np.full_like(xs, -0.75), zs))
+        res_open = detect_overhead_canopy(np.vstack((left_wall, right_wall)))
+        self.assertFalse(res_open["overhead_blocked"])
+
+        # 2. Solid vertical wall directly ahead at x=0.70m (dense returns at BOTH z in [-0.15, 0.08] and [0.14, 0.82])
+        wy = np.linspace(-0.22, 0.22, 15, dtype=np.float32)
+        wz = np.linspace(-0.12, 0.80, 15, dtype=np.float32)
+        yy, zz = np.meshgrid(wy, wz)
+        wall_pts = np.column_stack((np.full(yy.size, 0.70, dtype=np.float32), yy.ravel(), zz.ravel()))
+        res_wall = detect_overhead_canopy(wall_pts)
+        self.assertFalse(res_wall["overhead_blocked"])
+
+        # 3. Overhanging tabletop directly above/ahead of Go2 (x in [0.30, 0.90], y in [-0.22, +0.22], flat z ~ 0.44m, open below!)
+        tx = np.linspace(0.30, 0.90, 8, dtype=np.float32)
+        ty = np.linspace(-0.22, 0.22, 6, dtype=np.float32)
+        xx, tyy = np.meshgrid(tx, ty)
+        table_pts = np.column_stack((xx.ravel(), tyy.ravel(), np.full(xx.size, 0.44, dtype=np.float32)))
+        res_table = detect_overhead_canopy(table_pts)
+        self.assertTrue(res_table["overhead_blocked"])
+        self.assertLessEqual(res_table["min_x_m"], 0.35)
+
+    def test_fused_map_forward_footprint_blocks_under_table_entry_but_allows_open_door(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import compute_slow_vlm_explore_cmd, is_fused_map_blocked_ahead
+        from vlm.semantic_map import fuse_lidar_vlm_occupancy_grid
+
+        w, h, res = 80, 80, 0.1
+        ox, oy = -4.0, -4.0
+        grid = np.zeros((h, w), dtype=np.int8)
+        landmarks = [
+            {"label": "table", "category": "surface", "state": "none", "position_xy": [0.85, 0.0]},
+            {"label": "door", "category": "door", "state": "open", "position_xy": [0.0, 1.0], "approach_xy": [0.0, 0.0]},
+        ]
+        fused, _ = fuse_lidar_vlm_occupancy_grid(grid.ravel().tolist(), w, h, res, (ox, oy), landmarks, [])
+
+        # Facing +X toward stamped table at (0.85, 0.0) -> blocked!
+        self.assertTrue(is_fused_map_blocked_ahead(fused, w, h, res, (ox, oy), (0.0, 0.0, 0.0)))
+        # Facing +Y toward carved open door at (0.0, 1.0) -> clear!
+        self.assertFalse(is_fused_map_blocked_ahead(fused, w, h, res, (ox, oy), (0.0, 0.0, math.pi / 2.0)))
+
+        # Command check: map_footprint_blocked turns away instead of driving under table!
+        clear_sec = {"front": 2.5, "front_left": 2.0, "left": 2.0, "rear": 2.0, "right": 1.2, "front_right": 1.2}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sec, 1.0, None, 0.0, scan_valid=True, map_footprint_blocked=True
+        )
+        self.assertEqual(vx, 0.0)
+        self.assertEqual(why, "MAP_TABLE_AVOID_TURN")
+        self.assertNotEqual(vyaw, 0.0)
+
+        # Overhead canopy check -> immediate backup!
+        vx_ov, _, why_ov = compute_slow_vlm_explore_cmd(
+            clear_sec, 1.0, None, 0.0, scan_valid=True, overhead_blocked=True
+        )
+        self.assertLess(vx_ov, 0.0)
+        self.assertEqual(why_ov, "OVERHEAD_TABLE_BACKUP")
+
+    def test_map_escape_planner_routes_out_of_cluttered_table_pocket_to_open_corridor(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import compute_slow_vlm_explore_cmd, find_map_escape_anchor
+
+        # 120x120 @ 0.1m (origin (-6, -6)): wide-open corridor along y in [-2, +2], x in [-4, +4];
+        # Go2 trapped inside a tight table/chair pocket at (-3.5, +2.6) whose center is painted occupied (90)!
+        w, h, res = 120, 120, 0.1
+        ox, oy = -6.0, -6.0
+        grid = np.full((h, w), 100, dtype=np.int16)
+        grid[40:80, 20:100] = 0     # Wide-open 4m-wide corridor (y in [-2, +2])
+        grid[80:95, 22:32] = 0      # Tight 1.0m pocket off the corridor (x in [-3.8, -2.8], y in [2.0, 3.5])
+        grid[84:90, 24:29] = 90     # Stamped table footprint right around robot at (-3.3, +2.7)!
+
+        esc = find_map_escape_anchor(
+            grid.ravel().tolist(),
+            w,
+            h,
+            res,
+            (ox, oy),
+            (-3.3, 2.7),
+            trail_xy=[(-2.5, 0.5), (-3.0, 1.8)],
+        )
+        self.assertIsNotNone(esc)
+        anchor_xy, wp_xy = esc
+        # Escape anchor MUST land out in the wide-open corridor (y <= 1.6), NOT stay in the tight pocket!
+        self.assertLessEqual(anchor_xy[1], 1.6)
+        self.assertIsNotNone(wp_xy)
+
+        # Tactical controller obeys escape_bearing_rad cleanly with MAP_ESCAPE_WALK
+        clear_sec = {"front": 2.0, "front_left": 1.8, "left": 1.8, "rear": 1.5, "right": 1.8, "front_right": 1.8}
+        vx_e, vy_e, why_e = compute_slow_vlm_explore_cmd(
+            clear_sec, 1.0, None, 1.2, scan_valid=True, escape_bearing_rad=0.10
+        )
+        self.assertEqual(why_e, "MAP_ESCAPE_WALK")
+        self.assertGreater(vx_e, 0.20)
+
+    def test_small_6x6_room_finishes_cleanly_without_120s_wander(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import MACRO_WARMUP_SEC, step_explore_phase
+
+        # Small 6x6m room completely mapped by t=42s (< old 120s hardcoded stall!) -> transitions immediately to LOOP_RETURN!
+        self.assertLessEqual(MACRO_WARMUP_SEC, 30.0)
+        next_phase, reason = step_explore_phase(
+            "MACRO_EXPLORE",
+            elapsed_sec=42.0,
+            max_duration_sec=600.0,
+            est_return_sec=25.0,
+            no_frontier_sec=12.0,
+            since_new_target_sec=18.0,
+            queued_doors_count=0,
+            has_active_door=False,
+        )
+        self.assertEqual(next_phase, "LOOP_RETURN")
+        self.assertEqual(reason, "macro_exhausted_empty_queue")
+
+    def test_large_50x50_hall_planning_grid_and_dijkstra_stay_fast(self) -> None:
+        import time as _time
+        from ros2_rviz.go2_vlm_explorer import _build_planning_grid, compute_dijkstra_cost_fields
+
+        # Huge 50m x 50m venue at 0.05m resolution (1000 x 1000 = 1,000,000 fine cells)
+        w, h, res = 1000, 1000, 0.05
+        grid = np.zeros((h, w), dtype=np.int16)
+        grid[0, :] = 100
+        grid[-1, :] = 100
+        grid[:, 0] = 100
+        grid[:, -1] = 100
+        glist = grid.ravel().tolist()
+
+        pg = _build_planning_grid(glist, w, h, res, (-25.0, -25.0))
+        self.assertIsNotNone(pg)
+        _, hc, wc, eff_res, _, _, _ = pg
+        self.assertLessEqual(eff_res, 0.305)
+        self.assertLessEqual(hc * wc, 40000)
+
+        t0 = _time.monotonic()
+        dijk = compute_dijkstra_cost_fields(glist, w, h, res, (-25.0, -25.0), (0.0, 0.0))
+        dt_ms = (_time.monotonic() - t0) * 1000.0
+        self.assertIsNotNone(dijk)
+        self.assertLess(dt_ms, 800.0)
+
+    def test_global_low_battery_forces_loop_return_from_macro_and_gap(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import GLOBAL_MIN_BATTERY_SOC_PCT, step_explore_phase
+
+        self.assertEqual(GLOBAL_MIN_BATTERY_SOC_PCT, 5.0)
+        # >= 5% battery continues exploring normally
+        p_ok, r_ok = step_explore_phase(
+            "MACRO_EXPLORE",
+            elapsed_sec=60.0,
+            max_duration_sec=600.0,
+            est_return_sec=30.0,
+            no_frontier_sec=0.0,
+            since_new_target_sec=0.0,
+            queued_doors_count=2,
+            has_active_door=False,
+            battery_soc_pct=5.0,
+        )
+        self.assertEqual(p_ok, "MACRO_EXPLORE")
+        self.assertIsNone(r_ok)
+
+        # < 5% battery forces immediate LOOP_RETURN from BOTH MACRO_EXPLORE and GAP_EXPLOIT!
+        for ph in ("MACRO_EXPLORE", "GAP_EXPLOIT"):
+            p_low, r_low = step_explore_phase(
+                ph,
+                elapsed_sec=60.0,
+                max_duration_sec=600.0,
+                est_return_sec=30.0,
+                no_frontier_sec=0.0,
+                since_new_target_sec=0.0,
+                queued_doors_count=2,
+                has_active_door=True,
+                battery_soc_pct=4.5,
+            )
+            self.assertEqual(p_low, "LOOP_RETURN")
+            self.assertEqual(r_low, "low_battery_return")
+
+    def test_auto_save_cli_flag_generic_room_type_and_site_launcher_syntax(self) -> None:
+        import subprocess as _sp
+        from ros2_rviz.go2_vlm_explorer import build_arg_parser
+        from vlm.vlm_client import convert_qwen3_detections_to_soma
+
+        args = build_arg_parser().parse_args(["--auto-save-map", "lab_floor2", "--min-battery-soc", "5.0"])
+        self.assertEqual(args.auto_save_map, "lab_floor2")
+        self.assertEqual(args.min_battery_soc, 5.0)
+
+        # Generic non-office room_type labeling
+        sc_room = convert_qwen3_detections_to_soma([{"label": "table", "bbox_2d": [200, 300, 600, 800]}])
+        self.assertEqual(sc_room["room_type"], "room")
+        sc_empty = convert_qwen3_detections_to_soma([])
+        self.assertEqual(sc_empty["room_type"], "indoor")
+
+        # Turnkey site launcher exists & passes bash -n syntax check
+        sh_path = REPO_ROOT / "scripts" / "launch_go2_autonomous_site.sh"
+        self.assertTrue(sh_path.exists())
+        proc = _sp.run(["bash", "-n", str(sh_path)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

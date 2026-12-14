@@ -1006,12 +1006,14 @@ def fuse_lidar_vlm_occupancy_grid(
         _paint_grid_segment(grid, ox, oy, resolution, (sxy[0], sxy[1]), (exy[0], exy[1]), half_w, 0, only_if_unknown=True)
         stats["pathways_cleared"] += 1
 
-    # 2. Paint solid static furniture footprints & open/closed/glass_suspect doors
+    # 2. Paint solid static furniture footprints, compact chair footprints & open/closed/glass_suspect doors
     furniture_radii = {
-        "table": 0.48, "desk": 0.50, "counter": 0.45,
+        "table": 0.58, "desk": 0.58, "counter": 0.52,
         "sofa": 0.58, "couch": 0.58,
-        "cabinet": 0.40, "bookshelf": 0.40, "shelf": 0.38,
+        "cabinet": 0.42, "bookshelf": 0.42, "shelf": 0.40,
+        "chair": 0.26, "stool": 0.24,
     }
+    furniture_occ_val = {"chair": 85, "stool": 85}
     for lm in landmarks or []:
         pos = lm.get("position_xy")
         if not pos or len(pos) < 2:
@@ -1043,7 +1045,7 @@ def fuse_lidar_vlm_occupancy_grid(
                 stats["open_doors_carved"] += 1
         elif lbl in furniture_radii:
             rad = furniture_radii[lbl]
-            _paint_grid_disc(grid, ox, oy, resolution, px, py, rad, 90)
+            _paint_grid_disc(grid, ox, oy, resolution, px, py, rad, int(furniture_occ_val.get(lbl, 90)))
             rc = int(math.floor((px - ox) / resolution))
             rr = int(math.floor((py - oy) / resolution))
             cr = max(1, int(math.ceil(rad / resolution)))

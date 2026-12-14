@@ -4,6 +4,35 @@
 
 ---
 
+## 2026-12-14 (17:32) — Flat-Floor Multi-Site Autonomy: 3-Layer Under-Table Prevention, Map-Guided Unstuck (`MAP_ESCAPE`), `< 5%` Global Low-Battery Return & Single-Command Site Launcher
+
+### Changes Made
+- **3-Layer Under-Table & Furniture-Trap Prevention** ([ros2_rviz/go2_rviz_bridge.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_rviz_bridge.py), [vlm/semantic_map.py](file:///home/unitree/go2_slam_vlm/vlm/semantic_map.py), [ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py)):
+  - Added `detect_overhead_canopy()` in `go2_rviz_bridge.py` inspecting 3D `/utlidar/cloud_deskewed` in `base_link` (`x in [0.10, 1.05]`, `y in [-0.26, +0.26]`, `z in [+0.14, +0.82]`, tight `z_std <= 0.12` and clear leg zone underneath to reject solid walls) and publishing `/go2/safety/overhead_obstacle` at `~10 Hz`.
+  - Strengthened static table/desk footprints (`0.58 m`) and added compact temporary chair/stool footprints (`0.26 m` / `0.24 m`, occ `85`) in `fuse_lidar_vlm_occupancy_grid()`.
+  - Added `is_fused_map_blocked_ahead()` in `go2_vlm_explorer.py` checking `/go2/fused_map` (`0.50–0.92 m`, `±0.22 m`, occ `>= 85`) outside active doorway crossings (`MAP_TABLE_AVOID_TURN`, `OVERHEAD_TABLE_BACKUP`).
+- **Map-Guided Unstuck & Escape Planner (`MAP_ESCAPE`)** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py)):
+  - Added `compute_map_clearance_field()` (multi-source BFS obstacle distance transform) and `find_map_escape_anchor()` (relaxed `0.55 m` start-bubble Dijkstra routing out to the nearest wide-open anchor `1.5–6.5 m` away, preferring recent breadcrumbs/`T_k`).
+  - Wired `_trigger_map_escape()` on dwell (`>= 10 s` inside covered `T_k`, `>= 14 s` elsewhere), proprioceptive stall (`>= 2.0 s`), yaw ping-pong (`3` flips in `6 s`), overhead canopy, or repeated fused-map furniture blocks; blacklists the trap for `90 s`, renders an orange `ESCAPE` beacon in Foxglove, routes Go2 out (`MAP_ESCAPE_WALK` / `MAP_ESCAPE_TURN`), and resumes exploring automatically.
+- **Multi-Site Flat-Floor Readiness & One-Command Launcher** ([ros2_rviz/go2_vlm_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_explorer.py), [vlm/vlm_client.py](file:///home/unitree/go2_slam_vlm/vlm/vlm_client.py), [scripts/launch_go2_autonomous_site.sh](file:///home/unitree/go2_slam_vlm/scripts/launch_go2_autonomous_site.sh)):
+  - Replaced hardcoded `120 s` / `18.0 m` small-room completion guard with `MACRO_WARMUP_SEC = 25.0`, bounded `_build_planning_grid()` smoothly up to `0.28 m` for `50 m+` halls, added global `< 5%` low-battery `LOOP_RETURN` (`--min-battery-soc`, default `5.0`), added `--auto-save-map <NAME>`, replaced hardcoded `"office"` `room_type` fallback with `"room"`/`"corridor"`/`"indoor"`, and created turnkey `scripts/launch_go2_autonomous_site.sh <site_name>`.
+- **Tests & Documentation** ([tests/test_go2_vlm_imu.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_vlm_imu.py), [README.md](file:///home/unitree/go2_slam_vlm/README.md)):
+  - Added 7 new multi-venue tests (`205/205 OK`) and updated `README.md`.
+
+### Bugs Found & Root Causes
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Go2 could sneak underneath a table once the tabletop exited camera FOV and 2D `/scan` shot between legs. | `go2_vlm_explorer.py` never checked stamped `/go2/fused_map` furniture footprints directly ahead, and `go2_rviz_bridge.py` did not flag 3D low overhead canopies. | Added `detect_overhead_canopy()` (`/go2/safety/overhead_obstacle`), `0.58 m` table / `0.26 m` chair footprints on `/go2/fused_map`, and `is_fused_map_blocked_ahead()`. |
+| Stuck/dwell recovery spun or reversed blindly without using the generating map, often staying trapped in furniture pockets. | `_recovery_phase` used fixed timers and `_frontier_tick` dwell only blacklisted without computing an open-space exit route. | Implemented `compute_map_clearance_field()` + `find_map_escape_anchor()` (`MAP_ESCAPE_WALK`) routing directly to the nearest high-clearance open space on the live map. |
+| Small rooms (`< 18 m`) wandered for `120 s` after finishing, and low battery wasn't checked globally in `MACRO_EXPLORE`. | Hardcoded `max_dist < 18.0 and elapsed < 120.0` guard and `ExcursionLeash`-only battery check. | Switched to `MACRO_WARMUP_SEC = 25.0` and added global `< 5%` (`--min-battery-soc 5.0`) battery return directly in `step_explore_phase()`. |
+
+### Verification
+- **Saved Real Office Maps (`office`, `office_v2`, `office_v3`)**: **`18/18` (`100.0%`)** frontier-to-waypoint matches and **`18/18` (`100.0%`)** valid `find_map_escape_anchor()` escape routes.
+- `bash -n scripts/launch_go2_autonomous_site.sh` & `python3 -m py_compile ...`: **PASS**.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **205/205 OK** (`17.842 s`, `0` failures, `0` skipped).
+
+---
+
 ## 2026-12-14 (16:50) — Unified Planning Grid, Map-Aware Far-LiDAR Exploration, Deadlock-Free 2-View `DoorVerifyController`, Unconditional `LOOP_RETURN` Closure & Default `two_phase`
 
 ### Changes Made

@@ -23,6 +23,7 @@ import heapq
 import json
 import math
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -113,6 +114,10 @@ EXCURSION_MIN_BATTERY_SOC_PCT = 20.0
 EXCURSION_MAX_RECOVERIES = 2
 STAGING_DIST_SOLID_M = 0.90
 STAGING_DIST_GLASS_M = 1.20
+MACRO_WARMUP_SEC = 25.0
+GLOBAL_MIN_BATTERY_SOC_PCT = 5.0
+MAP_ESCAPE_MAX_SEC = 14.0
+MAP_ESCAPE_ARRIVE_RADIUS_M = 0.75
 
 
 def estimate_door_normal_yaw(
@@ -443,8 +448,12 @@ def _build_planning_grid(
         return None
     ox, oy = float(origin_xy[0]), float(origin_xy[1])
     total_cells = width * height
-    max_step = max(1, int(round(0.20 / resolution)))
-    step = min(max_step, max(1, int(math.ceil(math.sqrt(float(total_cells) / 5000.0)))))
+    # Keep <=0.20m eff_res on normal venues (up to ~35m x 35m), smoothly allowing up to 0.28m on huge 50m+ halls
+    # so 1 Hz Dijkstra stays fast (<50ms) on Orin NX regardless of venue size.
+    max_eff_res = 0.28 if total_cells > 500_000 else 0.20
+    target_coarse = 6500.0 if total_cells > 500_000 else 5000.0
+    max_step = max(1, int(round(max_eff_res / resolution)))
+    step = min(max_step, max(1, int(math.ceil(math.sqrt(float(total_cells) / target_coarse)))))
 
     grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
     if step > 1:
@@ -607,6 +616,180 @@ def compute_dijkstra_cost_fields(
     if return_parents:
         return total_cost, bfs_dist, revisit_cost, eff_res, ox, oy, parent_r, parent_c, (sr, sc)
     return total_cost, bfs_dist, revisit_cost, eff_res, ox, oy
+
+
+def is_fused_map_blocked_ahead(
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    pose_xy_yaw: Tuple[float, float, float],
+    *,
+    probe_dists_m: Sequence[float] = (0.50, 0.72, 0.92),
+    half_width_m: float = 0.22,
+    occ_threshold: int = 85,
+) -> bool:
+    """Check whether /go2/fused_map has stamped furniture/wall/hazard cells (>=85) directly ahead of Go2.
+
+    Prevents Go2 from walking underneath a previously VLM-mapped table or into a chair cluster even after the
+    tabletop leaves the front camera FOV and 2D LiDAR shoots between table legs. Ignores unknown (-1) and free (0).
+    """
+    if width < 3 or height < 3 or resolution <= 0.0 or len(grid_data) < width * height:
+        return False
+    grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+    rx, ry, ryaw = float(pose_xy_yaw[0]), float(pose_xy_yaw[1]), float(pose_xy_yaw[2])
+    cos_y, sin_y = math.cos(ryaw), math.sin(ryaw)
+    lat_offsets = (-float(half_width_m), 0.0, float(half_width_m)) if half_width_m > 0.0 else (0.0,)
+    for d in probe_dists_m:
+        df = float(d)
+        for lat in lat_offsets:
+            wx = rx + df * cos_y - lat * sin_y
+            wy = ry + df * sin_y + lat * cos_y
+            gc = int(math.floor((wx - ox) / resolution))
+            gr = int(math.floor((wy - oy) / resolution))
+            if 0 <= gc < width and 0 <= gr < height:
+                if int(grid[gr, gc]) >= int(occ_threshold):
+                    return True
+    return False
+
+
+def compute_map_clearance_field(safe_trav: np.ndarray, eff_res: float) -> np.ndarray:
+    """Fast multi-source BFS distance transform giving obstacle clearance (m) for every traversable cell."""
+    h, w = safe_trav.shape
+    dist = np.full((h, w), -1, dtype=np.int32)
+    q: Deque[Tuple[int, int]] = deque()
+    for r in range(h):
+        for c in range(w):
+            if (not safe_trav[r, c]) or r == 0 or r == h - 1 or c == 0 or c == w - 1:
+                if not safe_trav[r, c]:
+                    dist[r, c] = 0
+                    q.append((r, c))
+    if not q:
+        # No obstacles at all -> high uniform clearance
+        return np.full((h, w), 2.0, dtype=np.float64)
+    while q:
+        r, c = q.popleft()
+        nd = dist[r, c] + 1
+        if r > 0 and dist[r - 1, c] < 0:
+            dist[r - 1, c] = nd
+            q.append((r - 1, c))
+        if r + 1 < h and dist[r + 1, c] < 0:
+            dist[r + 1, c] = nd
+            q.append((r + 1, c))
+        if c > 0 and dist[r, c - 1] < 0:
+            dist[r, c - 1] = nd
+            q.append((r, c - 1))
+        if c + 1 < w and dist[r, c + 1] < 0:
+            dist[r, c + 1] = nd
+            q.append((r, c + 1))
+    return np.maximum(0.0, dist.astype(np.float64)) * float(eff_res)
+
+
+def find_map_escape_anchor(
+    grid_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    robot_xy: Tuple[float, float],
+    *,
+    trail_xy: Sequence[Tuple[float, float]] = (),
+    visited_targets: Sequence[Tuple[float, float]] = (),
+    min_escape_dist_m: float = 1.5,
+    max_escape_dist_m: float = 6.5,
+    min_clearance_m: float = 0.55,
+    lookahead_m: float = 1.4,
+) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """Use the live generating map to route Go2 out of a cluttered/under-table trap to the nearest wide-open space.
+
+    Relaxes a 0.55m local start bubble so Go2 can plan an exit even if currently sitting inside a painted furniture
+    or inflated obstacle cell, then scores reachable open cells by clearance distance transform & path cost.
+    Returns (escape_anchor_xy, lookahead_waypoint_xy) or None.
+    """
+    pg = _build_planning_grid(grid_data, width, height, resolution, origin_xy, obstacle_clearance_m=0.20)
+    if pg is None:
+        return None
+    safe_trav, hc, wc, eff_res, step, ox, oy = pg
+    rx, ry = float(robot_xy[0]), float(robot_xy[1])
+    sc_raw = int(math.floor((rx - ox) / resolution))
+    sr_raw = int(math.floor((ry - oy) / resolution))
+    if not (0 <= sc_raw < width and 0 <= sr_raw < height):
+        return None
+    sc = min(wc - 1, sc_raw // step) if step > 1 else sc_raw
+    sr = min(hc - 1, sr_raw // step) if step > 1 else sr_raw
+
+    # Measure true obstacle clearance BEFORE relaxing the local start bubble!
+    clear_g = compute_map_clearance_field(safe_trav, eff_res)
+
+    # Relax local start bubble (~0.55m) so a robot wedged inside a table/chair footprint can still route out
+    esc_trav = safe_trav.copy()
+    relax_r = max(2, int(round(0.55 / eff_res)))
+    esc_trav[max(0, sr - relax_r) : min(hc, sr + relax_r + 1), max(0, sc - relax_r) : min(wc, sc + relax_r + 1)] = True
+
+    dist_g = np.full((hc, wc), np.inf, dtype=np.float64)
+    parent_r = np.full((hc, wc), -1, dtype=np.int32)
+    parent_c = np.full((hc, wc), -1, dtype=np.int32)
+    dist_g[sr, sc] = 0.0
+    pq: List[Tuple[float, int, int]] = [(0.0, sr, sc)]
+    diag_res = eff_res * 1.41421356237
+    nbrs = (
+        (-1, 0, eff_res), (1, 0, eff_res), (0, -1, eff_res), (0, 1, eff_res),
+        (-1, -1, diag_res), (-1, 1, diag_res), (1, -1, diag_res), (1, 1, diag_res),
+    )
+    max_search_d = float(max_escape_dist_m) + 2.0
+    while pq:
+        cur_d, r, c = heapq.heappop(pq)
+        if cur_d > dist_g[r, c] or cur_d > max_search_d:
+            continue
+        for dr, dc, step_m in nbrs:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < hc and 0 <= nc < wc and esc_trav[nr, nc]:
+                nd = cur_d + step_m
+                if nd < dist_g[nr, nc] and nd <= max_search_d:
+                    dist_g[nr, nc] = nd
+                    parent_r[nr, nc] = r
+                    parent_c[nr, nc] = c
+                    heapq.heappush(pq, (nd, nr, nc))
+
+    ref_pts = list(trail_xy) + list(visited_targets)
+    ref_arr = np.asarray(ref_pts, dtype=np.float64) if ref_pts else None
+
+    best_strict: Optional[Tuple[float, Tuple[int, int], Tuple[float, float]]] = None
+    best_fallback: Optional[Tuple[float, Tuple[int, int], Tuple[float, float]]] = None
+    for r in range(hc):
+        for c in range(wc):
+            if not safe_trav[r, c]:
+                continue
+            d = float(dist_g[r, c])
+            if not math.isfinite(d) or d < float(min_escape_dist_m) or d > float(max_escape_dist_m):
+                continue
+            clr = float(clear_g[r, c])
+            if clr < 0.25:
+                continue
+            wx = ox + (c + 0.5) * eff_res
+            wy = oy + (r + 0.5) * eff_res
+            bonus = 0.0
+            if ref_arr is not None and ref_arr.size:
+                if float(np.min(np.hypot(wx - ref_arr[:, 0], wy - ref_arr[:, 1]))) <= 1.2:
+                    bonus = 0.8
+            score = 2.5 * min(clr, 2.0) - 0.30 * d + bonus
+            if clr >= float(min_clearance_m):
+                if best_strict is None or score > best_strict[0]:
+                    best_strict = (score, (r, c), (round(wx, 2), round(wy, 2)))
+            else:
+                if best_fallback is None or score > best_fallback[0]:
+                    best_fallback = (score, (r, c), (round(wx, 2), round(wy, 2)))
+
+    chosen = best_strict if best_strict is not None else best_fallback
+    if chosen is None:
+        return None
+    _, goal_rc, anchor_xy = chosen
+    wp = extract_dijkstra_lookahead_waypoint(
+        parent_r, parent_c, (sr, sc), goal_rc, eff_res, ox, oy, (rx, ry), lookahead_m=lookahead_m
+    )
+    return anchor_xy, (wp if wp is not None else anchor_xy)
 
 
 def has_missing_map_beyond_door(
@@ -1286,6 +1469,8 @@ def step_explore_phase(
     since_new_target_sec: float,
     queued_doors_count: int,
     has_active_door: bool,
+    battery_soc_pct: Optional[float] = None,
+    min_battery_soc_pct: float = GLOBAL_MIN_BATTERY_SOC_PCT,
 ) -> Tuple[str, Optional[str]]:
     """Pure-function two-phase exploration state machine (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN).
 
@@ -1296,6 +1481,9 @@ def step_explore_phase(
 
     if phase == "LOOP_RETURN":
         return "LOOP_RETURN", None
+
+    if battery_soc_pct is not None and float(battery_soc_pct) < float(min_battery_soc_pct):
+        return "LOOP_RETURN", "low_battery_return"
 
     if phase == "MACRO_EXPLORE":
         if rem_time <= float(est_return_sec):
@@ -2746,6 +2934,9 @@ def compute_slow_vlm_explore_cmd(
     furniture_blocked_override: Optional[bool] = None,
     commit_past_threshold: bool = False,
     furn_block_front_m: float = FURN_BLOCK_FRONT_M,
+    map_footprint_blocked: bool = False,
+    overhead_blocked: bool = False,
+    escape_bearing_rad: Optional[float] = None,
 ) -> Tuple[float, float, str]:
     """Compute Go2-dimension-safe, doors-only-squeezing, backtrack-capable (vx, vyaw, state_reason) exploration command."""
     # 1. Hard IMU posture cutoff
@@ -2867,6 +3058,11 @@ def compute_slow_vlm_explore_cmd(
         and not eff_closed_door_ahead
     )
 
+    if overhead_blocked:
+        if can_reverse_safely:
+            return -0.22, 0.0, "OVERHEAD_TABLE_BACKUP"
+        return 0.0, esc_dir * max_vyaw, "OVERHEAD_TABLE_TURN"
+
     if front_bumper_blocked or narrow_front < backup_dist_m or (front < backup_dist_m and not ((vlm_hallway_clear and narrow_front >= 1.25) or lidar_proves_open_doorway)):
         if can_reverse_safely:
             return -0.24, 0.0, "LIDAR_BACKUP"
@@ -2924,6 +3120,7 @@ def compute_slow_vlm_explore_cmd(
         or eff_side_pinch
         or eff_closed_door_ahead
         or eff_furniture_blocking
+        or (map_footprint_blocked and escape_bearing_rad is None)
     ):
         # Back straight out ONLY when truly boxed into a tight furniture corner (NOT in a normal open hallway!)
         boxed_in = (
@@ -2948,14 +3145,14 @@ def compute_slow_vlm_explore_cmd(
             return 0.0, esc_dir * max_vyaw, "CORRIDOR_UTURN"
         if eff_closed_door_ahead and front >= stop_dist_m:
             return 0.0, esc_dir * max_vyaw, "VLM_CLOSED_DOOR_TURN"
-        if eff_furniture_blocking and front >= stop_dist_m:
-            # Keep committed turn sign while avoiding furniture so left/right ping-pong NEVER occurs!
+        if (eff_furniture_blocking or map_footprint_blocked) and front >= stop_dist_m:
+            # Keep committed turn sign while avoiding furniture/table footprints so left/right ping-pong NEVER occurs!
             if abs(latched_turn_dir) > 0.5:
                 f_dir = latched_turn_dir
             else:
                 fb = vlm["furniture_bearing_rad"]
                 f_dir = (-1.0 if (fb is not None and fb > 0) else 1.0) if abs(left_space - right_space) < 0.45 else esc_dir
-            return 0.0, math.copysign(max_vyaw, f_dir), "VLM_FURNITURE_AVOID_TURN"
+            return 0.0, math.copysign(max_vyaw, f_dir), ("MAP_TABLE_AVOID_TURN" if (map_footprint_blocked and not eff_furniture_blocking) else "VLM_FURNITURE_AVOID_TURN")
         return 0.0, esc_dir * max_vyaw, "LIDAR_AVOID_TURN"
 
     # 9. Optional initial scan
@@ -2983,7 +3180,10 @@ def compute_slow_vlm_explore_cmd(
 
     door_b = open_door_bearing_rad if open_door_bearing_rad is not None else vlm["open_door_bearing_rad"]
 
-    if loop_return_bearing_rad is not None:
+    if escape_bearing_rad is not None:
+        target_b = float(escape_bearing_rad)
+        mode = "MAP_ESCAPE_WALK"
+    elif loop_return_bearing_rad is not None:
         if floor_b is not None and abs(_wrap_pi(loop_return_bearing_rad - floor_b)) <= 0.85:
             target_b = 0.60 * loop_return_bearing_rad + 0.40 * floor_b
         else:
@@ -3040,6 +3240,8 @@ def compute_slow_vlm_explore_cmd(
 
     # Smooth adaptive speed: brisk 0.45 m/s in open halls, slower 0.26-0.34 m/s near desks/chairs
     speed_scale = 1.0
+    if mode == "MAP_ESCAPE_WALK":
+        speed_scale = min(speed_scale, 0.65)
     if mode == "OPEN_DOOR_ENTRY":
         speed_scale = min(speed_scale, 0.72)
     if front < 1.80:
@@ -3085,6 +3287,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--uturn-sec", type=float, default=2.30, help="Minimum committed U-turn duration at corridor dead-end.")
     p.add_argument("--loop-return-dist", type=float, default=18.0, help="Min reach (m) before allowing final loop-return home.")
     p.add_argument("--max-duration-sec", type=float, default=600.0, help="Total mapping budget (s); last 20%% reserved for loop closure.")
+    p.add_argument("--min-battery-soc", type=float, default=GLOBAL_MIN_BATTERY_SOC_PCT, help="Global low-battery SOC threshold (%%) below which Go2 forces LOOP_RETURN from any phase (default: <5.0%%).")
+    p.add_argument("--auto-save-map", type=str, default="", help="If set, automatically run scripts/save_go2_map.sh <NAME> when exploration finishes cleanly.")
     p.add_argument("--explore-strategy", choices=("legacy", "two_phase"), default="two_phase", help="Exploration strategy: 'two_phase' (MACRO_EXPLORE -> GAP_EXPLOIT -> LOOP_RETURN, default) or 'legacy' (immediate doorway entry).")
     p.add_argument("--door-classify-only", action="store_true", help="Phase B.1 staging mode: detect & classify door candidates via LiDAR+VLM without crossing them.")
     p.add_argument("--furn-block-front-m", type=float, default=FURN_BLOCK_FRONT_M, help="Front LiDAR distance (m) below which VLM furniture avoidance triggers.")
@@ -3207,6 +3411,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self._stuck_since_mono: Optional[float] = None
             self._recovery_phase: str = ""
             self._recovery_until_mono: float = 0.0
+            self._escape_anchor_xy: Optional[Tuple[float, float]] = None
+            self._escape_until_mono: float = 0.0
+            self._overhead_blocked: bool = False
+            self._overhead_streak: int = 0
+            self._fused_blocked_streak: int = 0
+            self._auto_save_started: bool = False
 
             self._last_logged_reason = ""
             self._last_log_mono = 0.0
@@ -3230,6 +3440,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self.create_subscription(OccupancyGrid, "/go2/fused_map", self._on_fused_map, map_qos)
             self.create_subscription(OccupancyGrid, "/map", self._on_map, map_qos)
             self.create_subscription(String, "/go2/vlm/scene", self._on_vlm_scene, 10)
+            self.create_subscription(String, "/go2/safety/overhead_obstacle", self._on_overhead_obstacle, 10)
             try:
                 from unitree_go.msg import LowState  # type: ignore[import-not-found]
                 self.create_subscription(LowState, "/lf/lowstate", self._on_lowstate, sensor_qos)
@@ -3297,6 +3508,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 since_new_t = max(0.0, now_mono - self._last_new_target_mono)
                 q_cnt = self._deferred_doors.pending_count()
                 has_active = self._active_open_door is not None
+                soc_now = self._battery_soc_pct
             next_phase, why = step_explore_phase(
                 cur_phase,
                 elapsed_sec=elapsed,
@@ -3306,13 +3518,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 since_new_target_sec=since_new_t,
                 queued_doors_count=q_cnt,
                 has_active_door=has_active,
+                battery_soc_pct=soc_now,
+                min_battery_soc_pct=args.min_battery_soc,
             )
             if (
                 cur_phase == "MACRO_EXPLORE"
                 and next_phase == "LOOP_RETURN"
                 and why == "macro_exhausted_empty_queue"
-                and self._max_dist_from_start < args.loop_return_dist
-                and elapsed < 120.0
+                and elapsed < MACRO_WARMUP_SEC
             ):
                 next_phase, why = "MACRO_EXPLORE", None
             if next_phase != cur_phase and why is not None:
@@ -3532,6 +3745,106 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     self._vlm_scene = data
                     seq = int(data.get("vlm_seq") or (self._vlm_seq + 1))
                     self._vlm_seq = max(self._vlm_seq + 1, seq)
+
+        def _on_overhead_obstacle(self, msg: String) -> None:
+            try:
+                data = json.loads(msg.data)
+            except Exception:
+                return
+            if isinstance(data, dict):
+                blk = bool(data.get("overhead_blocked", False))
+                with self._lock:
+                    self._overhead_streak = (self._overhead_streak + 1) if blk else 0
+                    self._overhead_blocked = self._overhead_streak >= 2
+
+        def _trigger_map_escape(
+            self,
+            pose: Tuple[float, float, float],
+            m: Any,
+            now_mono: float,
+            *,
+            reason: str,
+            need_reverse: bool = False,
+        ) -> Optional[Tuple[float, float]]:
+            """Use the live generating map to pick a wide-open escape anchor and route Go2 out of a trap."""
+            rx, ry = float(pose[0]), float(pose[1])
+            with self._lock:
+                trail_snap = list(self._trail_xy)
+                vt_snap = [(float(t["x"]), float(t["y"])) for t in self._visited_targets]
+                self._skipped_frontiers.append(((rx, ry), now_mono + 90.0))
+                if self._frontier_xy is not None:
+                    self._skipped_frontiers.append((self._frontier_xy, now_mono + 90.0))
+                    self._frontier_xy = None
+                    self._frontier_avoid_hits = 0
+                self._visit_counts[(int(math.floor(rx)), int(math.floor(ry)))] = (
+                    self._visit_counts.get((int(math.floor(rx)), int(math.floor(ry))), 0) + 4
+                )
+            anchor: Optional[Tuple[float, float]] = None
+            if m is not None and len(m.data) >= int(m.info.width) * int(m.info.height):
+                esc = find_map_escape_anchor(
+                    m.data,
+                    int(m.info.width),
+                    int(m.info.height),
+                    float(m.info.resolution),
+                    (float(m.info.origin.position.x), float(m.info.origin.position.y)),
+                    (rx, ry),
+                    trail_xy=trail_snap,
+                    visited_targets=vt_snap,
+                )
+                if esc is not None:
+                    anchor = esc[0]
+            if anchor is None and trail_snap:
+                for bx, by in reversed(trail_snap):
+                    if math.hypot(bx - rx, by - ry) >= 1.5:
+                        anchor = (round(bx, 2), round(by, 2))
+                        break
+            if anchor is not None:
+                with self._lock:
+                    self._escape_anchor_xy = anchor
+                    self._escape_until_mono = now_mono + MAP_ESCAPE_MAX_SEC
+                self._latched_turn_dir = 0.0
+                self._latched_uturn = False
+                if need_reverse:
+                    self._backtrack_until_mono = max(self._backtrack_until_mono, now_mono + 0.8)
+                self._log_explorer_event({
+                    "event_type": "MAP_ESCAPE_START",
+                    "reason": reason,
+                    "from_xy": [round(rx, 2), round(ry, 2)],
+                    "anchor_xy": [round(anchor[0], 2), round(anchor[1], 2)],
+                })
+                self.get_logger().warning(
+                    f"[EXPLORE/ESCAPE] Triggered ({reason}) near ({rx:+.1f}, {ry:+.1f}) — routing via live map to open anchor ({anchor[0]:+.1f}, {anchor[1]:+.1f})!"
+                )
+            return anchor
+
+        def _trigger_auto_save_if_configured(self) -> None:
+            map_name = str(args.auto_save_map or "").strip()
+            if not map_name or args.dry_run or self._auto_save_started:
+                return
+            self._auto_save_started = True
+            save_sh = REPO_ROOT / "scripts" / "save_go2_map.sh"
+            if not save_sh.exists():
+                self.get_logger().warning(f"[EXPLORE] --auto-save-map requested but {save_sh} not found.")
+                return
+
+            def _run_save() -> None:
+                self.get_logger().info(f"[EXPLORE] Auto-saving finished map & run archive as '{map_name}'...")
+                try:
+                    proc = subprocess.run(
+                        ["bash", str(save_sh), map_name],
+                        cwd=str(REPO_ROOT),
+                        capture_output=True,
+                        text=True,
+                        timeout=45.0,
+                    )
+                    if proc.returncode == 0:
+                        self.get_logger().info(f"[EXPLORE] Auto-save '{map_name}' completed cleanly!")
+                    else:
+                        self.get_logger().warning(f"[EXPLORE] Auto-save exited with code {proc.returncode}: {proc.stderr[-200:]}")
+                except Exception as exc:
+                    self.get_logger().warning(f"[EXPLORE] Auto-save failed: {exc}")
+
+            threading.Thread(target=_run_save, daemon=True).start()
 
         def _get_robot_pose(self) -> Tuple[float, float, float]:
             try:
@@ -3816,30 +4129,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 )
                 in_existing_t = any(math.hypot(rx - vx_t, ry - vy_t) < 2.2 for vx_t, vy_t in visited_target_xys)
                 dwell_rad = 1.8 if in_existing_t else 2.0
-                dwell_lim = 12.0 if in_existing_t else 15.0
+                dwell_lim = 10.0 if in_existing_t else 14.0
+                dwell_triggered = False
                 if self._dwell_anchor_xy is None or math.hypot(rx - self._dwell_anchor_xy[0], ry - self._dwell_anchor_xy[1]) > dwell_rad:
                     self._dwell_anchor_xy = (rx, ry)
                     self._dwell_since_mono = now_mono
-                elif (now_mono - self._dwell_since_mono) >= dwell_lim:
-                    self._skipped_frontiers.append(((rx, ry), now_mono + 60.0))
+                elif (
+                    (now_mono - self._dwell_since_mono) >= dwell_lim
+                    and self._state != "AWAIT_VLM"
+                    and self._door_verify.phase == "IDLE"
+                    and self._escape_anchor_xy is None
+                ):
                     occ_f = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, (rx, ry))
                     self._frontier_blacklist.record_failure((rx, ry), now_mono, occ_f)
                     if self._frontier_xy is not None:
-                        self._skipped_frontiers.append((self._frontier_xy, now_mono + 60.0))
                         occ_ff = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, self._frontier_xy)
                         self._frontier_blacklist.record_failure(self._frontier_xy, now_mono, occ_ff)
-                        self._frontier_xy = None
-                        self._frontier_avoid_hits = 0
-                    self._visit_counts[(int(math.floor(rx)), int(math.floor(ry)))] = (
-                        self._visit_counts.get((int(math.floor(rx)), int(math.floor(ry))), 0) + 4
-                    )
                     self._dwell_anchor_xy = (rx, ry)
                     self._dwell_since_mono = now_mono
-                    ts_now = time.strftime("%H:%M:%S")
-                    self.get_logger().info(
-                        f"[EXPLORE] [{ts_now}] Dwelling >{dwell_lim:.0f}s near ({rx:+.1f}, {ry:+.1f}) — skipping local area to push into new space!"
-                    )
+                    dwell_triggered = True
                 skipped_f_xys = [xy for xy, _ in self._skipped_frontiers]
+            if dwell_triggered:
+                self._trigger_map_escape(pose, m, now_mono, reason=f"dwell_{dwell_lim:.0f}s")
+                with self._lock:
+                    skipped_f_xys = [xy for xy, _ in self._skipped_frontiers]
 
             # Frontier target commitment (hysteresis): keep pursuing locked frontier until reached, unreachable, or failed!
             keep_locked = False
@@ -4155,7 +4468,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     arr.markers.append(dm)
             self._prev_deferred_marker_ids = cur_qids
 
-            # 4. Live explorer state badge floating above Go2
+            # 4. Live explorer state badge floating above Go2 (+ orange ESCAPE beacon when active)
+            with self._lock:
+                esc_anchor_m = self._escape_anchor_xy
+            esc_m = Marker()
+            esc_m.header.stamp = now
+            esc_m.header.frame_id = "map"
+            esc_m.ns = "explore_escape"
+            esc_m.id = 1
+            if esc_anchor_m is not None:
+                esc_m.type = Marker.CYLINDER
+                esc_m.action = Marker.ADD
+                esc_m.pose.position.x, esc_m.pose.position.y, esc_m.pose.position.z = float(esc_anchor_m[0]), float(esc_anchor_m[1]), 0.35
+                esc_m.pose.orientation.w = 1.0
+                esc_m.scale.x, esc_m.scale.y, esc_m.scale.z = 0.45, 0.45, 0.70
+                esc_m.color.r, esc_m.color.g, esc_m.color.b, esc_m.color.a = 1.0, 0.48, 0.0, 0.90
+            else:
+                esc_m.action = Marker.DELETE
+            arr.markers.append(esc_m)
+
             phase_prefix = ""
             if self._explore_strategy == "two_phase":
                 phase_tag = {"MACRO_EXPLORE": "MACRO", "GAP_EXPLOIT": "EXPLOIT", "LOOP_RETURN": "RETURN"}.get(cur_phase, cur_phase)
@@ -4200,9 +4531,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if elapsed_total >= args.max_duration_sec or self._loop_closed:
                 if not self._done:
                     self._done = True
-                    why_done = "global office loop closed" if self._loop_closed else f"reached --max-duration-sec ({args.max_duration_sec:.0f}s)"
+                    why_done = "global loop closed" if self._loop_closed else f"reached --max-duration-sec ({args.max_duration_sec:.0f}s)"
                     self.get_logger().info(f"[EXPLORE] Finished ({why_done}). Stopping cleanly.")
-                self._publish_twist(0.0, 0.0)
+                    self._publish_twist(0.0, 0.0)
+                    self._trigger_auto_save_if_configured()
+                else:
+                    self._publish_twist(0.0, 0.0)
                 return
 
             if self._explore_strategy != "two_phase":
@@ -4273,12 +4607,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     if cmd_moving and body_stuck:
                         if self._stuck_since_mono is None:
                             self._stuck_since_mono = now_mono
-                        elif (now_mono - self._stuck_since_mono) >= 2.2:
+                        elif (now_mono - self._stuck_since_mono) >= 2.0:
                             self._stuck_since_mono = None
-                            self._recovery_phase = "backup"
-                            self._recovery_until_mono = now_mono + 1.2
+                            with self._lock:
+                                m_esc_s = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
+                            if self._trigger_map_escape(pose, m_esc_s, now_mono, reason="body_stalled", need_reverse=True) is None:
+                                self._recovery_phase = "backup"
+                                self._recovery_until_mono = now_mono + 1.2
                             self.get_logger().warning(
-                                "[EXPLORE] Body wedged/stalled on obstacle (actual vel ~0) — executing STUCK_BACKUP_RECOVERY!"
+                                "[EXPLORE] Body wedged/stalled on obstacle (actual vel ~0) — executing map-guided escape!"
                             )
                     else:
                         self._stuck_since_mono = None
@@ -4694,7 +5031,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 for d in (1.6, 2.8)
             )
 
-            # Precedence 3: Single-boolean asymmetric FurnitureGuardState (2-frame trigger, 1-frame release)
+            # Precedence 3: Single-boolean asymmetric FurnitureGuardState + live /go2/fused_map footprint & 3D overhead canopy guard
             narrow_now = float(doorway_gap["narrow_front_m"]) if (doorway_gap and "narrow_front_m" in doorway_gap) else front_m
             vlm_furn_raw = bool(vlm_g["furniture_blocking"])
             if isinstance(vlm_scene, dict) and isinstance(vlm_scene.get("pose"), dict):
@@ -4704,6 +5041,59 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             eff_furn_blocked = self._furn_guard.update(
                 vlm_furn_raw, narrow_now, front_m, float(vlm_g["floor_area_frac"] or 0.0)
             )
+            with self._lock:
+                m_fused_chk = self._fused_map_msg
+                m_any_chk = m_fused_chk if m_fused_chk is not None else self._map_msg
+                ov_blocked_now = self._overhead_blocked
+                esc_anchor_now = self._escape_anchor_xy
+                esc_until_now = self._escape_until_mono
+            map_fp_blocked = False
+            if m_fused_chk is not None and not in_door_commit:
+                map_fp_blocked = is_fused_map_blocked_ahead(
+                    m_fused_chk.data,
+                    int(m_fused_chk.info.width),
+                    int(m_fused_chk.info.height),
+                    float(m_fused_chk.info.resolution),
+                    (float(m_fused_chk.info.origin.position.x), float(m_fused_chk.info.origin.position.y)),
+                    pose,
+                )
+            self._fused_blocked_streak = (self._fused_blocked_streak + 1) if map_fp_blocked else 0
+            if ov_blocked_now and esc_anchor_now is None:
+                esc_anchor_now = self._trigger_map_escape(pose, m_any_chk, now_mono, reason="overhead_tabletop", need_reverse=True)
+                esc_until_now = now_mono + MAP_ESCAPE_MAX_SEC
+            elif self._fused_blocked_streak >= 4 and esc_anchor_now is None and not in_door_commit:
+                self._fused_blocked_streak = 0
+                esc_anchor_now = self._trigger_map_escape(pose, m_any_chk, now_mono, reason="fused_table_trap", need_reverse=False)
+                esc_until_now = now_mono + MAP_ESCAPE_MAX_SEC
+
+            # Map-guided escape waypoint steering (routes Go2 cleanly back to wide-open space, then resumes exploration!)
+            escape_bearing: Optional[float] = None
+            if esc_anchor_now is not None:
+                d_esc = math.hypot(esc_anchor_now[0] - pose[0], esc_anchor_now[1] - pose[1])
+                if d_esc <= MAP_ESCAPE_ARRIVE_RADIUS_M or now_mono >= esc_until_now:
+                    with self._lock:
+                        self._escape_anchor_xy = None
+                    self._latched_turn_dir = 0.0
+                    self._latched_uturn = False
+                    self._log_explorer_event({"event_type": "MAP_ESCAPE_DONE", "reason": "arrived" if d_esc <= MAP_ESCAPE_ARRIVE_RADIUS_M else "timeout"})
+                    self.get_logger().info("[EXPLORE/ESCAPE] Reached open space — resuming autonomous exploration!")
+                    if args.vlm_sync and d_esc <= MAP_ESCAPE_ARRIVE_RADIUS_M:
+                        self._request_vlm_scan(now_mono)
+                else:
+                    esc_wp = esc_anchor_now
+                    if m_any_chk is not None:
+                        e_bfs_wp = compute_grid_bfs_next_waypoint(
+                            m_any_chk.data,
+                            int(m_any_chk.info.width),
+                            int(m_any_chk.info.height),
+                            float(m_any_chk.info.resolution),
+                            (float(m_any_chk.info.origin.position.x), float(m_any_chk.info.origin.position.y)),
+                            (pose[0], pose[1]),
+                            esc_anchor_now,
+                        )
+                        if e_bfs_wp is not None:
+                            esc_wp = e_bfs_wp
+                    escape_bearing = _wrap_pi(math.atan2(esc_wp[1] - pose[1], esc_wp[0] - pose[0]) - pose[2])
 
             # Precedence 4: Tactical exploration command
             vx, vyaw, reason = compute_slow_vlm_explore_cmd(
@@ -4711,7 +5101,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 tilt_deg,
                 vlm_scene,
                 frontier_b,
-                awaiting_vlm=(args.vlm_sync and self._state == "AWAIT_VLM"),
+                awaiting_vlm=(args.vlm_sync and self._state == "AWAIT_VLM" and escape_bearing is None),
                 scan_valid=scan_valid,
                 now_unix=now_unix,
                 max_vx=args.max_vx,
@@ -4735,6 +5125,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 furniture_blocked_override=eff_furn_blocked,
                 commit_past_threshold=commit_past_threshold,
                 furn_block_front_m=args.furn_block_front_m,
+                map_footprint_blocked=map_fp_blocked,
+                overhead_blocked=ov_blocked_now,
+                escape_bearing_rad=escape_bearing,
             )
 
             if reason in ("LIDAR_BACKUP", "BACKTRACK_RETREAT") and not backtrack_active:
@@ -4774,22 +5167,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     self._yaw_flip_times.append(now_mono)
                 self._last_vyaw_sign = cur_sign
                 recent_flips = [t for t in self._yaw_flip_times if (now_mono - t) <= 6.0]
-                if len(recent_flips) >= 4:
+                if len(recent_flips) >= 3:
                     self._yaw_flip_times.clear()
                     with self._lock:
-                        if self._frontier_xy is not None:
-                            self._skipped_frontiers.append((self._frontier_xy, now_mono + 45.0))
-                            self._frontier_xy = None
-                            self._frontier_avoid_hits = 0
                         if self._active_open_door is not None:
                             self._skipped_doors.append((self._active_open_door["door_xy"], now_mono + 60.0))
                             self._active_open_door = None
+                        m_pp = self._fused_map_msg if self._fused_map_msg is not None else self._map_msg
                     rear_ok = bool(doorway_gap.get("rear_clear", False)) if doorway_gap else (_sector_val(sectors, "rear") >= 0.75)
+                    esc_pp = self._trigger_map_escape(pose, m_pp, now_mono, reason="yaw_ping_pong", need_reverse=(front_m < 0.70 and rear_ok))
                     if front_m < 0.70 and rear_ok:
                         self._backtrack_until_mono = now_mono + 0.85
                         self._latched_turn_dir = 0.0
                         vx, vyaw, reason = -0.24, 0.0, "BACKTRACK_RETREAT"
-                    else:
+                    elif esc_pp is None:
                         esc_s = 1.0 if (_sector_val(sectors, "left") >= _sector_val(sectors, "right")) else -1.0
                         self._latched_turn_dir = esc_s
                         self._latched_uturn = True
@@ -4797,7 +5188,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         vx, vyaw, reason = 0.0, esc_s * args.max_vyaw, "CORRIDOR_UTURN"
                     ts_pp = time.strftime("%H:%M:%S")
                     self.get_logger().warning(
-                        f"[EXPLORE] [{ts_pp}] Left/right turn ping-pong (4 flips in <6s) — forcing {reason} & skipping blocked target!"
+                        f"[EXPLORE] [{ts_pp}] Left/right turn ping-pong (3 flips in <6s) — triggered map-guided escape!"
                     )
             elif abs(vx) >= 0.15:
                 self._last_vyaw_sign = 0.0

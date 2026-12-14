@@ -198,8 +198,8 @@ def convert_qwen3_detections_to_soma(
         area_pct = (floor_path.get("polygon_area_fraction") or 0.0) * 100.0
         summary_tags.append(f"floor path ({area_pct:.1f}%)" if area_pct > 0 else "floor path")
 
-    has_workstation = any(o["label"] in ("table", "desk", "chair") for o in soma_objs)
-    room_type = "office" if has_workstation else ("corridor" if (floor_path or counts) else "office")
+    has_furniture = any(o["label"] in ("table", "desk", "chair") for o in soma_objs)
+    room_type = "room" if has_furniture else ("corridor" if floor_path else "indoor")
     summary = (
         "Qwen3-VL grounded: " + ", ".join(summary_tags)
         if summary_tags
@@ -302,8 +302,8 @@ def extract_json_object(raw_text: str, user_prompt: str = "") -> Dict[str, Any]:
             pass
     if sum_m or objs:
         return {
-            "scene_summary": sum_m.group(1) if sum_m else "Office scene",
-            "room_type": room_m.group(1) if room_m else "office",
+            "scene_summary": sum_m.group(1) if sum_m else "Indoor scene",
+            "room_type": room_m.group(1) if room_m else "indoor",
             "confidence": 0.80,
             "objects": objs,
             "hazards": [],

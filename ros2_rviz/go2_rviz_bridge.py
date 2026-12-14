@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional, Set
+from typing import Any, Dict, Optional, Set
 
 import cv2
 import numpy as np
@@ -124,6 +124,59 @@ def extract_wall_points_odom(
     z_hi = float(robot_z) + float(rel_z_max)
     mask = non_zero & (pts_odom[:, 2] >= z_lo) & (pts_odom[:, 2] <= z_hi)
     return pts_odom[mask]
+
+
+def detect_overhead_canopy(
+    pts_base: np.ndarray,
+    *,
+    x_min: float = 0.10,
+    x_max: float = 1.05,
+    y_half: float = 0.26,
+    z_min: float = 0.14,
+    z_max: float = 0.82,
+    min_pts: int = 10,
+    max_z_std: float = 0.12,
+    min_span_m: float = 0.22,
+) -> Dict[str, Any]:
+    """Detect low horizontal overhanging tabletops/desks/shelves directly above/ahead of Go2 in base_link.
+
+    Distinguishes overhanging canopies (tight z_std <= 0.12m, clear beneath at leg height) from vertical walls
+    (broad vertical spread + dense hits in the lower center lane) and high door headers (> 0.82m above base_link).
+    """
+    empty: Dict[str, Any] = {"overhead_blocked": False, "min_x_m": 9.9, "mean_z_m": 0.0, "pts": 0}
+    if pts_base is None or pts_base.ndim != 2 or pts_base.shape[1] < 3 or pts_base.shape[0] < min_pts:
+        return empty
+    in_xy = (
+        (pts_base[:, 0] >= float(x_min))
+        & (pts_base[:, 0] <= float(x_max))
+        & (np.abs(pts_base[:, 1]) <= float(y_half))
+    )
+    canopy = pts_base[in_xy & (pts_base[:, 2] >= float(z_min)) & (pts_base[:, 2] <= float(z_max))]
+    n_pts = int(canopy.shape[0])
+    if n_pts < int(min_pts):
+        return empty
+    z_std = float(np.std(canopy[:, 2]))
+    x_span = float(np.max(canopy[:, 0]) - np.min(canopy[:, 0]))
+    y_span = float(np.max(canopy[:, 1]) - np.min(canopy[:, 1]))
+    # Reject solid vertical walls (which also have dense returns directly underneath in the center lane)
+    low_wall = pts_base[
+        (pts_base[:, 0] >= float(x_min))
+        & (pts_base[:, 0] <= float(x_max))
+        & (np.abs(pts_base[:, 1]) <= 0.16)
+        & (pts_base[:, 2] >= -0.15)
+        & (pts_base[:, 2] <= 0.08)
+    ]
+    is_canopy = (
+        z_std <= float(max_z_std)
+        and max(x_span, y_span) >= float(min_span_m)
+        and int(low_wall.shape[0]) < 8
+    )
+    return {
+        "overhead_blocked": bool(is_canopy),
+        "min_x_m": round(float(np.min(canopy[:, 0])), 3),
+        "mean_z_m": round(float(np.mean(canopy[:, 2])), 3),
+        "pts": n_pts,
+    }
 
 
 def rpy_to_quaternion(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]:
@@ -582,6 +635,7 @@ class Go2RVizBridgeNode(Node):
         self.pub_cam_aruco_comp = self.create_publisher(CompressedImage, "/go2/camera/aruco_image/compressed", sensor_qos)
         self.pub_lidar = self.create_publisher(PointCloud2, "/go2/lidar/points", sensor_qos)
         self.pub_scan = self.create_publisher(LaserScan, "/scan", scan_qos)
+        self.pub_overhead = self.create_publisher(String, "/go2/safety/overhead_obstacle", 10)
         self.pub_map_walls = self.create_publisher(PointCloud2, "/go2/map_walls", map_qos)
         self.pub_map_free = self.create_publisher(PointCloud2, "/go2/map_free", map_qos)
         self.pub_odom = self.create_publisher(Odometry, "/go2/odom", 10)
@@ -919,6 +973,11 @@ class Go2RVizBridgeNode(Node):
         )
         self.pub_scan.publish(scan)
         self._last_scan_pub_mono = t_mono
+
+        # Publish real-time 3D overhead tabletop/canopy safety check from deskewed base_link cloud
+        ov_msg = String()
+        ov_msg.data = json.dumps(detect_overhead_canopy(pts_walls_base))
+        self.pub_overhead.publish(ov_msg)
 
         # Republish compact 3D point cloud in base_link (legs & body cut out) for RViz2 only when subscribed
         if pts_odom.shape[0] > 0 and self.pub_lidar.get_subscription_count() > 0:

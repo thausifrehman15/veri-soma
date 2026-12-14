@@ -183,9 +183,11 @@ bash live_vlm/run_qwen3_compact.sh
 Open 4 terminals on the Go2 Jetson Orin NX (in `/home/unitree/go2_slam_vlm`). All commands below are single-line copy-pasteable:
 
 ```bash
-# One-Command Drop-Anywhere Field Launch (starts SLAM + EKF + Foxglove, Qwen3-VL, two_phase explorer, and auto-saves maps/<site_name> on finish):
+# One-Command Drop-Anywhere Field Launch (starts SLAM + EKF + Foxglove, Qwen3-VL /go2/fused_map, Live-SLAM Nav2, and clean 3-state Nav2 Explorer with unlimited duration until floor is mapped or Ctrl+C, <5% battery return, and auto-save to maps/<site_name>):
 cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh new_site --dry-run
 cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh new_site
+# Optional fallback to legacy reactive explorer:
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh new_site --reactive
 
 # OR Multi-Terminal Launch:
 # Terminal 1: Start L1 LiDAR SLAM + IMU/Odom EKF + Foxglove WebSocket (:8766)
@@ -208,7 +210,7 @@ cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_auto_map.sh --explore-stra
 cd /home/unitree/go2_slam_vlm && ./scripts/save_go2_map.sh office enP8p1s0
 cd /home/unitree/go2_slam_vlm && python3 scripts/align_slam_map.py --map-yaml maps/office.yaml --semantic-yaml maps/semantic_map.yaml --in-place
 ```
-- **Foxglove Studio**: Connect to `ws://<GO2_IP>:8766` (or `ws://127.0.0.1:8766` over SSH port forward) to inspect `/map`, `/go2/fused_map`, `/go2/vlm/annotated_image/compressed`, `/go2/explore/markers`, and `/go2/aruco_markers` (violet `GAP #n` pins in `two_phase` mode).
+- **Foxglove Studio**: Connect to `ws://<GO2_IP>:8766` (or `ws://127.0.0.1:8766` over SSH port forward) and import `ros2_rviz/go2_foxglove_layout.json` (`Layout -> Import from file`). The 3D panel displays `/go2/fused_map` (SLAM + VLM furniture/glass virtual walls, with raw `/map` off by default to avoid Z-fighting), `/go2/vlm/markers` (3D tables, chairs, doors, pathways, `[MEETING ROOM]`, and live cyan `vlm_floor_path` direction arrow), `/go2/explore/markers` (`T1..TN` discs, gold `EXPLORE GOAL`, `GAP #n` pins), and `/go2/explorer/goal_pose`; the HUD Image panel displays `/go2/vlm/annotated_image/compressed` (2D boxes + cyan `floor_path` polygon over reliable QoS). During autonomous Nav2 mapping, Go2 pauses briefly (`<= 6.5 s`, 1 crisp stationary Qwen3-VL frame) on frontier arrivals / every `6 m` and prints live `vlm=fp:..%/lm:..` sensor-fusion telemetry on every `[NAV2]` line.
 - **Saved Outputs**: ArUco stations save to `maps/stations.yaml`, verified Qwen3-VL landmarks/doors/hazards save to `maps/semantic_map.yaml`, and `save_go2_map.sh` exports `maps/office.{pgm,yaml}`, `maps/office_fused.{pgm,yaml}`, plus a timestamped run archive under `logs/saved_runs/<YYYYMMDD_HHMMSS>_office/` (`vlm_events.jsonl`, `lidar_imu_metrics.jsonl`, `explorer_events.jsonl`, `metrics_summary.{json,md}`). Unsaved/aborted runs stay ephemeral in `/tmp/go2_active_run_logs` and are discarded automatically on the next `--reset-map` / `--auto-map` run.
 - **Safety Stop**: Press `Ctrl+C` in Terminal 3 at any time; `go2_vlm_explorer.py` immediately sends zero `/cmd_vel` before exiting.
 

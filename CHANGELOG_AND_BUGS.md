@@ -4,6 +4,189 @@
 
 ---
 
+## 2026-12-14 (22:13) — Crisp Nav2 + VLM Sensor-Fusion Mapping, Fix Silent Ego-Disc Bug & Guaranteed Foxglove VLM Overlays
+
+### Bugs Found & Root Causes (from `new_site2` Run `+00:00..+09:32`)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| `VLM_KEYFRAME_DWELL` froze Go2 for `13–17 s` every `4 m` (`+00:11..+00:24`, `+02:43..+02:59`, `+03:20..+03:35`). | Dwell skipped an in-flight moving frame (`+5.5 s`), waited up to `10 s` for a stationary frame, and then extended for a 2nd full stationary frame (`VLM_KEYFRAME_CONFIRM_2OF2`) on noisy chair holds (`hold=1`). | Tightened dwell in [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py) to **1 crisp stationary VLM frame** (`<= 6.5 s` hard cap, `4.5 m` between-frontier / `6.0 m` mid-corridor spacing, dropped 2nd-frame chair-hold stall) and enabled immediate stationary high-confidence (`>= 0.85`, `lidar_fused`) static landmark confirmation in [vlm/semantic_map.py](file:///home/unitree/go2_slam_vlm/vlm/semantic_map.py) & [ros2_rviz/go2_vlm_node.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_node.py). |
+| `SmacPlanner2D` still threw `Starting point in lethal space!` and `controller_server` hung `35–45 s` on blocked frontiers (`(+3.8,+5.1)`, `(-8.1,-4.7)`). | `_publish_fused_map_cb()` in `go2_vlm_node.py` called non-existent `self._get_robot_pose()` (silently caught by `except Exception: pass`!) instead of `self._lookup_pose()`, so Go2's ego disc was never cleared; plus `global_costmap` used the wide `0.36x0.19 m` footprint (`inflation=0.18 m`), `SimpleProgressChecker` waited `10 s` × `2` BT retries, and `FRONTIER_GOAL_TIMEOUT_SEC` was `45 s`. | Fixed `self._lookup_pose()` with `0.32 m` ego-disc clear in `go2_vlm_node.py`, set `global_costmap` `robot_radius: 0.19` / `inflation_radius: 0.14` (keeping full rectangular `0.36x0.19` on `local_costmap`) and `movement_time_allowance: 6.0` in [ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml), set `number_of_retries="1"` in [ros2_rviz/go2_slam_explore_bt.xml](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_slam_explore_bt.xml), lowered `FRONTIER_GOAL_TIMEOUT_SEC=22.0` / `DOOR_STAGING_TIMEOUT_SEC=14.0`, and capped noisy `map_wall_break` doors to `4`. |
+| VLM 2D/3D overlays missing or hidden in Foxglove Studio while VLM values printed in logs. | `pub_hud_img` used `BEST_EFFORT` QoS gated on `get_subscription_count() > 0`, `pub_markers` was also subscription-gated, no 3D `vlm_floor_path` marker existed, and [ros2_rviz/go2_foxglove_layout.json](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_foxglove_layout.json) omitted `/go2/explore/markers` while rendering both `/map` and `/go2/fused_map` at `z=0` (Z-fighting). | Switched `/go2/vlm/annotated_image/compressed` to `RELIABLE` QoS published unconditionally at `2 Hz`, removed subscription gating on `/go2/vlm/markers` + `/go2/aruco_markers`, added live 3D cyan `vlm_floor_path` directional arrow (`compute_vlm_floor_path_ray`), updated `go2_foxglove_layout.json` (`/go2/fused_map` visible, `/map` off by default, `/go2/explore/markers` + `/go2/explorer/goal_pose` visible), and added live `vlm=fp:..%/lm:..` telemetry to `[NAV2]` logs (`num_landmarks` in `/go2/vlm/scene`). |
+
+### Verification
+- Updated & added unit tests in [tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py) (`test_vlm_keyframe_dwell_single_stationary_frame_and_fast_cap`, `test_vlm_floor_path_3d_ray_and_stationary_static_confirmation`, `test_nav2_params_bt_and_foxglove_layout_consistency`).
+- Full unit test suite: **`236/236 OK`** (`python3 -m unittest discover -s tests -p "test_*.py" -v`, `12.72 s`).
+
+---
+
+## 2026-12-14 (21:57) — VLM `floor_path` + LiDAR Frontier Fusion & Fix `Starting point in lethal space` In-Place Rotation Lockout
+
+### Changes & Bug Fixes (from Live Run `+03:11..+05:38`)
+| Bug / Feature | Root Cause | Fix |
+|---|---|---|
+| Go2 rotated in place for 3 minutes across `DOOR_5/4/3_STAGING_TIMEOUT` (`nav2.log`: `Starting point in lethal space! Cannot create feasible plan.`). | Nearby VLM table/chair stamps (`90`) on `/go2/fused_map` overlapped Go2's live pose, turning Go2's own start cell lethal (`254`) in `SmacPlanner2D`; and `DOOR_STAGING_TIMEOUT` did not trigger `STUCK_POCKET_ESCAPE`. | Cleared VLM-stamped cells (`src < 80`) inside a `0.28 m` disc around Go2's live `(x, y)` on `/go2/fused_map` in [ros2_rviz/go2_vlm_node.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_node.py), tightened inflation (`0.18 m` global / `0.16 m` local) in [ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml), and enabled `STUCK_POCKET_ESCAPE` after `2` same-spot `DOOR_STAGING_TIMEOUT`s in [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py). |
+| True Sensor Fusion: VLM `floor_path` now guides frontier selection alongside LiDAR. | `go2_nav2_explorer.py` previously ignored `floor_area_frac` and `floor_path_bearing_rad`. | Added `fuse_vlm_lidar_preferred_bearing()` in `go2_nav2_explorer.py` (confidence-weighted circular average of VLM `floor_path` + far-LiDAR when agreeing within `65°`, visual aisle priority when `floor_area_frac >= 0.26`). |
+
+### Verification
+- Added `test_fuse_vlm_lidar_floor_path_bearing` in [tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py) (`24/24` passing).
+- Full test suite: **234/234 OK**.
+
+---
+
+## 2026-12-14 (21:50) — Ignore Stale In-Flight Moving VLM Frames During `VLM_KEYFRAME_DWELL`
+
+### Bug Found & Root Cause (from Live Run `+00:54..+00:56`)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Second `VLM_KEYFRAME_DWELL` at `+00:54` exited after only `1.0 s` (`seq 11 -> 12`) before a stationary scan ran. | `VLM #012` (`2973 ms`) had been captured 2.0 s *before* Go2 stopped (while still walking, `lidar_rejected=5`), so its completion incremented `vlm_seq` prematurely. | Computed `vlm_capture_unix = timestamp - latency_ms/1000` in [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py) and rejected any frame captured before `dwell_start_unix` (`VLM_DWELL_SKIP_MOVING_FRAME`), holding completely still until a truly stationary frame completes (plus 1 extra frame when `pending_hold_count > 0`). |
+
+### Verification
+- Updated `test_vlm_keyframe_dwell_triggers_every_3_5m` in [tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py): **23/23 OK**.
+
+---
+
+## 2026-12-14 (21:44) — Fix All 7 Audit Bugs: Real `vlm_seq` Dwell + Nav2 Cancel, Zero False Curved-Turn Reverses, `known_closed_doors` Sync & `SmacPlanner2D`
+
+### Bugs Found & Root Causes (from Full Stack Audit of `21:31–21:38` Run)
+| # | Bug | Root Cause | Fix |
+|---|---|---|---|
+| 1 | Nav2 kept driving during `VLM_KEYFRAME_DWELL`. | Entering `VLM_KEYFRAME_DWELL` did not call `_cancel_nav()`, so Nav2's 10 Hz `/cmd_vel` overwrote the zero command. | `VLM_KEYFRAME_DWELL` now sets `cancel_nav=True` and cancels Nav2 + zeroes `/cmd_vel` cleanly in [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py). |
+| 2 | `VLM_KEYFRAME_DWELL` left before Qwen3-VL finished (`1/2?` objects stayed unconfirmed) and never paused mid-corridor. | Used a blind `2.5 s` clock timer vs. `3.3–8.7 s` VLM latency on Jetson Orin NX. | Synchronized dwell directly on `vlm_seq` (`>= start + 1`, plus 1 extra frame if `pending_hold_count > 0` to lock in `2/2` boxes, `10 s` cap) and added `4.0 m` mid-corridor dwell. |
+| 3 | Pop-time closed-door skip (`known_closed_xys`) was always empty and `known_open_doors` used `position_xy` vs `pos`. | [ros2_rviz/go2_vlm_node.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_node.py) never published `known_closed_doors` or `pending_hold_count`, and `ingest_vlm_scene_doors` checked `pos` instead of `position_xy`. | Published both `known_closed_doors` and `pending_hold_count` in `/go2/vlm/scene` and accepted `position_xy` / `pos` / `door_xy` in `ingest_vlm_scene_doors()`. |
+| 4 | False `GLASS_BUMP_PROVEN` reverses during curved turns (`+01:23`, `+02:24`). | `MotionSafetyGuard` ignored `cmd_vyaw` and `actual_vyaw` (`slam.log:538`: `vx=0.23, vyaw=-0.50, actual_vyaw=-0.46`). | Required straight-line command (`\|vyaw\| < 0.25`) AND zero rotation (`\|actual_vyaw\| < 0.12`) for `>= 1.35 s` in [ros2_rviz/go2_rviz_bridge.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_rviz_bridge.py). |
+| 5 | `NavfnPlanner` still crashed with *"Failed to create a plan from potential"* on growing SLAM maps. | Legacy ROS 1 `NavfnPlanner` bug even with `use_astar: false`. | Switched `planner_server` to **`nav2_smac_planner/SmacPlanner2D`** in [ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml). |
+| 6 | False `Failed to make progress` aborts during 180° in-place turns. | `movement_time_allowance: 6.0 s` / `required_movement_radius: 0.18 m` aborted normal 5–6 s turns. | Tuned `progress_checker` to `10.0 s` / `0.12 m`. |
+| 7 | `ClearGlobalCostmap` wiped global obstacle memory; `go2_vlm_node` threw `RCLError` on `Ctrl+C`. | `go2_slam_explore_bt.xml` cleared global costmap on replan fail; `pub_fused_map.publish()` didn't check `rclpy.ok()`. | Removed `ClearGlobalCostmap` from [ros2_rviz/go2_slam_explore_bt.xml](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_slam_explore_bt.xml) and guarded shutdown publishes with `rclpy.ok()` in `go2_vlm_node.py`. |
+
+### Verification
+- `py_compile` on `go2_vlm_node.py`, `go2_rviz_bridge.py`, `go2_nav2_explorer.py`: **OK**.
+- Full unit test suite: **233/233 OK**.
+
+---
+
+## 2026-12-14 (21:30) — Fix 80% Nav2 Frontier Aborts (`NavfnPlanner` Dijkstra + Free-Space Pullback), Tight-Pocket Escape, VLM Keyframe Dwell & Clean Door Queue
+
+### Bugs Found & Root Causes (from 10-Min Live Run `599.4 s`)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| `24/30` (80%) frontiers aborted; `nav2.log` threw `Failed to create a plan from potential when a legal potential was found` 15+ times. | `NavfnPlanner` with `use_astar: true` has a known ROS 2 Humble potential-field bug on `-1` unknown / inflated-wall boundary cells where raw frontier goals sat. | Switched `NavfnPlanner` to `use_astar: false` (Dijkstra) in [ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml) and added `pull_goal_into_free_space()` (`0.55 m` pullback with `0.25 m` wall clearance) in [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py) while tracking `active_raw_frontier_xy` for mapped-frontier checks. |
+| Go2 sat wedged in a tight chair pocket (`+02:30..+06:03`) because removing `<BackUp>` left only `Spin`. | No conditional pocket escape when Nav2 repeatedly aborted from the same spot (`< 0.45 m` movement). | Added `STUCK_POCKET_ESCAPE`: ONLY after `>= 2` same-spot Nav2 aborts, performs one proprioceptively-guarded `0.65 s @ -0.18 m/s` pull-back + `1.10 s` turn toward the clearer LiDAR side (zero blind reversing during normal driving). |
+| Tables/chairs stayed at `1/2?` (`hold`) because Go2 never paused briefly for crisp stationary VLM frames. | Continuous Nav2 cruising caused motion-blurred/shifted viewpoints before Qwen3-VL could observe a 2nd frame. | Added `VLM_KEYFRAME_DWELL` (`2.5 s` stationary pause + `__EXPLORE_SCAN__` every `3.5 m` of travel between frontiers). |
+| `map_wall_break` flooded `doors_q` with `26` chair gaps & duplicates (`#2/#3`, `#23/#26`), and door exploitation didn't start until minute 9. | Normal-angle jitter bypassed dedup; no cap on `map_wall_break`; `VERIFY_AND_ENTER_DOOR` waited until all 24 bad frontiers timed out. | Added strict `1.80 m` position-only door deduplication, `0.72..1.35 m` width filter + cap of `8` pending `map_wall_break` doors, and early switch to `VERIFY_AND_ENTER_DOOR` after `>= 4` consecutive frontier aborts. |
+
+### Verification
+- Added 4 unit tests in [tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py) (`23/23` in `test_go2_nav2_explorer.py`).
+- Full test suite: **233/233 OK**.
+
+---
+
+## 2026-12-14 (21:08) — Remove Blind Nav2 `<BackUp>` Recovery During Autonomous Mapping (`go2_slam_explore_bt.xml`)
+
+### Bug Found & Root Cause (from Live Run `+10:43..+11:11`)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Go2 kept walking backward in tight spaces every time a distant frontier aborted (`(+12.7,-3.0)`, `(+10.1,+6.7)`, `(+16.5,-1.0)`), hitting nearby furniture. | Nav2's `go2_nav_bt.xml` ran `<BackUp>` in `RecoveryFallback` even when `ComputePathToPose` merely failed on an unreachable goal, causing blind reversing in tight spaces. | Created dedicated [ros2_rviz/go2_slam_explore_bt.xml](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_slam_explore_bt.xml) with **zero `<BackUp>` nodes** (only `ClearLocalCostmap` + `Wait 1s` and gentle `Spin 0.90 rad`) and pointed [ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml) to it. Reversing now occurs **only** when `go2_nav2_explorer` explicitly detects a real front obstruction (`OVERHEAD_ABORT`, `GLASS_BUMP_PROVEN`, or `FRONT_STALL_ESCAPE`), guarded by proprioceptive rear-contact protection. |
+
+### Verification
+- Updated `test_yaml_valid_and_configured_for_live_slam` in [tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py) to verify `go2_slam_explore_bt.xml` exists and contains no `<BackUp`.
+- `test_go2_nav2_explorer.py`: **19/19 OK**.
+
+---
+
+## 2026-12-14 (20:54) — Symmetric Unstuck Reflexes, Locked-Door Infinite Retry Fix & Fast Nav2 Recovery
+
+### Bugs Found & Root Causes (from Live Run `+05:42..+10:57`)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Locked door (`DOOR_27_STAGING` at `(+10.5,+2.9)`) retried 4 times in a row after `IMU_TILT_GUARD` and `REAR_BLOCKED_REPLAN`, stalling for >75 s. | Safety aborts (`rear_blocked`, `forward_stall`, `IMU_TILT_GUARD`) cleared `active_goal_xy` without failing `self.active_door`, and `STAGING` had no timeout. | Added `_fail_active_door()` called immediately on `rear_blocked`, `forward_stall`, `overhead_alert`, `>= 2` IMU tilts, and `DOOR_STAGING_TIMEOUT_SEC = 22.0 s` in [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py). |
+| Go2 randomly spun & backed up for 30–60 s on blocked goals (`(+11.3,-0.4)`). | `go2_nav_bt.xml` had `RecoveryNode number_of_retries="6"` with `movement_time_allowance: 12.0 s` (`~60–72 s` of repeated `Spin` + `BackUp` before aborting). | Lowered `number_of_retries` to `2` in [ros2_rviz/go2_nav_bt.xml](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav_bt.xml) and `movement_time_allowance` to `6.0 s` in [ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml). |
+| Rear hit stopped without stepping forward; front-leg snag (`front_lidar_m < 0.85 m`) wasn't detected to step back. | `MotionSafetyGuard` only detected forward stall when front LiDAR was clear (`>= 0.85 m`), and explorer only zeroed velocity instead of pulling off. | Added `front_legs_stall` detection in [ros2_rviz/go2_rviz_bridge.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_rviz_bridge.py) and symmetric `0.65 s @ 0.20 m/s` pull-off moves in `go2_nav2_explorer.py` (rear hit → step forward guarded by front LiDAR `>= 0.55 m`; front snag/glass bump → step backward guarded by rear-contact guard). |
+| `/tmp/go2_site_launch_logs/vlm.log` stayed buffered until exit. | Python stdout was block-buffered when redirected to a log file. | Added `export PYTHONUNBUFFERED=1` in [scripts/launch_go2_vlm.sh](file:///home/unitree/go2_slam_vlm/scripts/launch_go2_vlm.sh). |
+
+### Verification
+- Added `front_legs_stall` and `test_symmetric_escape_and_locked_door_does_not_retry_forever` in [tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py).
+- Full test suite: **229/229 OK**.
+
+---
+
+## 2026-12-14 (20:22) — Proprioceptive Rear-Contact/Stall Guard, Glass-Door Bump Proof, Active VLM Closed-Door Shield & Foxglove Overlay Mirroring
+
+### Bugs Found & Root Causes (from Live Hardware Run)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Robot reversed blindly into obstacles behind it without stopping or replanning (front-mounted L1 LiDAR cannot see behind). | `go2_rviz_bridge.py` had no proprioceptive reverse-stall/contact guard, and `go2_nav_bt.xml` ran `BackUp (0.50 m @ 0.35 m/s)` before `Spin`. | Added proprioceptive `MotionSafetyGuard` in [ros2_rviz/go2_rviz_bridge.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_rviz_bridge.py) using body-frame odom velocity (`|actual_vx| < 0.045 m/s` for `>= 0.75 s`), IMU pitch/deceleration (`|pitch| >= 6.5°` or `|ax| >= 3.5 m/s²`), and `/lf/lowstate` `foot_force` rear imbalance (`>= 60`) -> immediately clamps `vx=0` (`2.5 s` lockout) and publishes `/go2/safety/rear_blocked` so [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py) cancels Nav2, blacklists the stuck goal, and plans a different route. Reordered [ros2_rviz/go2_nav_bt.xml](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav_bt.xml) to `Spin` before gentler `BackUp (0.30 m @ 0.20 m/s)`. |
+| Robot dashed into closed glass doors even though Qwen3-VL reported `glass_door(closed)` 10+ times, and stalled against the glass. | `go2_nav2_explorer.py` ignored `closed_door_ahead` / `glass_door_ahead` during `EXPLORE_FRONTIER`, Nav2's `obstacle_layer` ran after `static_layer` (raytracing through glass and erasing VLM virtual walls), glass stamps were only `0.9 m` wide, and there was no forward-stall glass-bump detector. | Added active VLM `GLASS_BARRIER_STOP` shield in `go2_nav2_explorer.py` + physical forward-stall glass-bump detector (`vx >= 0.14` + `|actual_vx| < 0.045` for `>= 1.20 s` vs clear LiDAR -> `/go2/safety/forward_stall` -> `GLASS_BUMP_PROVEN` stamping `GLASS_CLOSED` `0.50 m` ahead); widened glass virtual walls in [vlm/semantic_map.py](file:///home/unitree/go2_slam_vlm/vlm/semantic_map.py) to `2.20 m x 0.36 m`; reordered `global_costmap.plugins` in [ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml) so `static_layer` (`/go2/fused_map`, `combination_method: 1`) runs *after* `obstacle_layer`. |
+| Foxglove Studio showed none of the `T1..Tk`, `EXPLORE GOAL`, `GAP #k`, or state banner overlays. | `go2_foxglove_layout.json` subscribes to `/go2/aruco_markers` and `/go2/vlm/markers`, whereas `go2_nav2_explorer.py` published only to `/go2/explorer/markers`. | Mirrored all explorer `MarkerArray` overlays onto both `/go2/explore/markers` and `/go2/aruco_markers` in [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py). |
+
+### Verification
+- Added proprioceptive rear-contact, forward glass-bump, VLM glass-shield, and costmap plugin-order tests in [tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py).
+- Full test suite: **228/228 OK**.
+
+---
+
+## 2026-12-14 (19:39) — Restore All 7 High-Value Explorer Features & Full Foxglove Overlays on Top of Nav2 (Option A)
+
+### Changes Made
+- **Restored All 7 High-Value Features in [ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py)** (while keeping Nav2 as the clean motion controller under Option A corridor-first -> door-by-door room exploration):
+  1. **Full Foxglove Visual Suite** (`/go2/explorer/markers`, exact namespaces matching `go2_foxglove_layout.json`): cyan `T1..Tk` discs + floating `T1..Tk` text labels (`explore_visited_regions` / `explore_visited_labels`), yellow `EXPLORE GOAL (+x,+y)` beacon + connecting `LINE_STRIP` + floating label (`explore_active_goal`), color-coded `GAP #k [status]` door cylinders + labels (`explore_deferred_doors`), and floating `[NAV2: <state>]` robot banner (`explore_state`).
+  2. **All 3 Door Discovery Sources**: continuous side-scan `LidarOpeningTracker` + periodic `2.0 s` map wall-break `find_unvisited_lidar_doorways()` + live VLM `known_open_doors` ingestion (`ingest_vlm_scene_doors()`).
+  3. **Live Scan-to-Map Localization Consistency Gate**: wired `compute_scan_to_map_consistency()` into `DoorVerifyController` (`>= 0.45` required before door crossing).
+  4. **Live VLM Hazard Stop & Direct Person Yield**: cancels/pauses Nav2 cleanly on `hazard_stop` (`VLM_HAZARD_HOLD` + blacklist) or close centered `person_blocking` (`VLM_PERSON_YIELD` up to `3.0 s`).
+  5. **Pop-Time Door Re-Validation**: passes `known_open_ids` & `known_closed_xys` into `DeferredDoorQueue.pop_next()` to skip doors already reclassified closed/glass.
+  6. **True BFS Path-Cost Door Ordering**: passes `compute_grid_bfs_path_length` as `path_cost_fn` into `pop_next()`.
+  7. **Post-Run Structured Summary**: writes `/tmp/go2_active_run_logs/explorer_summary.json` and logs a 1-line coverage & door-outcome summary on completion or `Ctrl+C`.
+- **Unit Tests** ([tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py)): added 3 tests covering VLM hazard/person pause, VLM known-door ingestion + closed-door re-validation + summary, and low scan-to-map consistency door rejection.
+
+### Verification
+- `python3 -m unittest discover -s tests -p "test_*.py" -v`: **226/226 OK**.
+
+---
+
+## 2026-12-14 (19:16) — Fix Nav2 Explorer Ping-Pong, Double `/goal_pose` Preemption & `rotate_to_heading` Carpet Oscillation
+
+### Bugs Found & Root Causes (from First Live `go2_nav2_explorer` Run)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Every Nav2 goal was preempted **19 ms later** (`bt_navigator: Received goal preemption request` twice for the same goal). | `go2_nav2_explorer.py` published to `/goal_pose` (which `bt_navigator` subscribes to!) AND dispatched `NavigateToPose` ActionClient, causing `/goal_pose` to immediately preempt the ActionClient handle. | Switched visual goal publisher to `/go2/explorer/goal_pose` so only `NavigateToPose` drives `bt_navigator`. |
+| `EXPLORE GOAL` ping-ponged every 2–6 s (`(+1.2,-1.1) -> (+6.9,-0.3) -> (+0.8,-1.0)`) before Go2 could reach it. | `_step_frontier_state` preempted active Nav2 goals whenever `shift >= 2.2 m` as single-frame LiDAR rays shifted the top frontier. | Removed mid-flight frontier preemption; committed Nav2 goals now run cleanly until arrived (`<= 0.90 m`), all unknown cells within `0.85 m` of the goal are mapped (`is_goal_still_unmapped_frontier`), Nav2 finishes/aborts, or `45 s` timeout. |
+| Go2 oscillated in place (`vx=0.00`, `vyaw=+0.17 / -0.40 / +0.45`) for 8 s until `Failed to make progress`. | `RegulatedPurePursuitController` had `rotate_to_heading_min_angle=0.50` (`28°`) + `max_angular_accel=4.5` while `go2_nav_bt.xml` replanned every `0.55 s`, causing heading-hold overshoot on carpet. | Raised `rotate_to_heading_min_angle` to `0.95 rad` (`55°`) so Go2 curves forward smoothly (`vx > 0`), smoothed `rotate_to_heading_angular_vel=0.75`, `max_angular_accel=2.5`, `lookahead_dist=0.75`, and `movement_time_allowance=12.0 s` in [ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml). |
+
+### Verification
+- Added `test_committed_frontier_never_ping_pongs_until_mapped_or_arrived` in [tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py).
+- Full test suite: **223/223 OK**.
+
+---
+
+## 2026-12-14 (19:10) — Clean 3-State Live SLAM + Nav2 Autonomous Explorer (`go2_nav2_explorer.py`)
+
+### Changes Made
+- **New Live-SLAM Nav2 Parameters** ([ros2_rviz/nav2_go2_slam_params.yaml](file:///home/unitree/go2_slam_vlm/ros2_rviz/nav2_go2_slam_params.yaml)):
+  - Configures `nav2_bringup/launch/navigation_launch.py` directly on top of live `slam_toolbox` (no `amcl` and no `map_server`), with `global_costmap` subscribing to live `/go2/fused_map` (`TRANSIENT_LOCAL`), `NavfnPlanner` (`use_astar: true, allow_unknown: true`), `RegulatedPurePursuitController` (`desired_linear_vel: 0.45 m/s`), and `0.22 m` global inflation so Go2's `0.38 m` width fits smoothly through `0.75 m+` open doorways.
+- **New Clean 3-State Nav2 Autonomous Explorer** ([ros2_rviz/go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_nav2_explorer.py)):
+  - Replaces the 15 competing reactive `/cmd_vel` heuristics with 3 transparent states driven by Nav2 `NavigateToPose`:
+    1. `EXPLORE_FRONTIER`: Picks best reachable `EXPLORE GOAL (x, y)` on live `/go2/fused_map` (inflated Dijkstra + `T1..Tk` coverage + far-LiDAR bonus + `FrontierBlacklist`) and sends it straight to Nav2 `NavigateToPose` (mirroring `/goal_pose` and Foxglove markers).
+    2. `VERIFY_AND_ENTER_DOOR`: Nav2 drives to staging (`0.95 m` in front, facing doorway) -> pauses for 1–2 fresh Qwen3-VL frames (`DoorVerifyController` + live `analyze_doorway_gap_from_scan` & `extract_vlm_guidance`) -> if OPEN & clear, Nav2 drives `1.50 m` through the doorway and immediately resumes `EXPLORE_FRONTIER` inside the new room; if CLOSED/GLASS, stamps a virtual wall on `/go2/fused_map` via `__mark_closed_door__` and skips.
+    3. `RETURN_HOME`: Runs with **unlimited duration by default (`--max-duration-sec 0`)** until all reachable frontiers and queued doors are exhausted, OR battery drops `< 5%` (`--min-battery-soc 5.0`), OR manual `Ctrl+C` (which immediately cancels Nav2, publishes 5x zero `/cmd_vel`, and auto-saves the map).
+  - Preserves all hard safety guards (IMU tilt `>= 15°` emergency stop, 3D overhead canopy `/go2/safety/overhead_obstacle` abort + safe backup + frontier blacklist, `< 5%` battery return, zero-`/cmd_vel` shutdown).
+- **VLM Virtual-Wall Hook & 1 Hz Fused Map** ([ros2_rviz/go2_vlm_node.py](file:///home/unitree/go2_slam_vlm/ros2_rviz/go2_vlm_node.py)):
+  - Bumped `/go2/fused_map` publish rate from `2.0 s` to `1.0 s` for snappy live Nav2 global costmap updates, and added `__mark_closed_door__` command handler to persist & stamp rejected closed/glass doors onto `/go2/fused_map`.
+- **Turnkey Autonomous Site Launcher** ([scripts/launch_go2_autonomous_site.sh](file:///home/unitree/go2_slam_vlm/scripts/launch_go2_autonomous_site.sh)):
+  - Now launches 4 stages in one command: SLAM+EKF+Foxglove -> Qwen3-VL `/go2/fused_map` -> Nav2 `navigation_launch.py` (`nav2_go2_slam_params.yaml`) -> `go2_nav2_explorer.py --max-duration-sec 0 --min-battery-soc 5.0 --auto-save-map <site>` (with `--reactive` fallback to legacy `go2_vlm_explorer.py`).
+- **Unit Tests & Docs** ([tests/test_go2_nav2_explorer.py](file:///home/unitree/go2_slam_vlm/tests/test_go2_nav2_explorer.py), [README.md](file:///home/unitree/go2_slam_vlm/README.md)):
+  - Added 12 unit tests covering YAML config, 3-state transitions, unlimited duration, `< 5%` battery return, hard IMU tilt & overhead canopy guards, Nav2 abort blacklisting, 2-view OPEN door entry, and CLOSED/GLASS virtual-wall rejection.
+
+### Bugs Found & Root Causes (from Latest Reactive Run)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Go2 ignored `EXPLORE GOAL (-9.6, +9.5)` and ping-ponged backward. | `LONG_LIDAR_EXPLORE_TURN` sat above `FRONTIER_WALK` in the 15-rule reactive `/cmd_vel` ladder (firing 86x), triggering `yaw_ping_pong -> MAP_ESCAPE_WALK` (72x). | Replaced reactive `/cmd_vel` steering with Nav2 `NavigateToPose` driving directly to `EXPLORE GOAL` on `/go2/fused_map`. |
+| Door near `GAP #9 (-6.6, +12.6)` was never reached before run ended. | Slow reactive door approaches (30–60 s each) combined with hardcoded `600 s` time cutoff ended mapping before the queue reached `GAP #9`. | Nav2 staging drives smoothly to each door, and default `--max-duration-sec 0` removes the 600 s cutoff so Go2 maps until finished (or `< 5%` battery / manual `Ctrl+C`). |
+
+### Verification
+- `bash -n scripts/launch_go2_autonomous_site.sh` & `python3 -m py_compile ros2_rviz/go2_nav2_explorer.py ros2_rviz/go2_vlm_node.py`: **OK**.
+- `python3 -m unittest discover -s tests -p "test_*.py" -v`: **222/222 OK** (`7.924 s`, `0` failures, `0` skipped).
+
+---
+
 ## 2026-12-14 (18:26) — Fix Premature Unverified Door Squeeze, `fused_table_trap` Wall False Positives, `EXPLORE GOAL` Commitment & Far-LiDAR-Into-Unknown Look-Toward
 
 ### Bugs Found & Root Causes (from `20261214_171330_new_site` run)

@@ -24,14 +24,14 @@
       "transforms": {},
       "topics": {
         "/map": {
-          "visible": true,
+          "visible": false,
           "colorMode": "map",
           "alpha": 0.85
         },
         "/go2/fused_map": {
           "visible": true,
           "colorMode": "map",
-          "alpha": 0.90
+          "alpha": 0.95
         },
         "/scan": {
           "visible": true,
@@ -50,6 +50,12 @@
           "visible": true
         },
         "/go2/vlm/markers": {
+          "visible": true
+        },
+        "/go2/explore/markers": {
+          "visible": true
+        },
+        "/go2/explorer/goal_pose": {
           "visible": true
         },
         "/plan": {

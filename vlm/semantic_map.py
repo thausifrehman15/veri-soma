@@ -208,6 +208,7 @@ class SemanticMapStore:
         door_state_source: str = "",
         door_material: str = "",
         now_unix: Optional[float] = None,
+        stationary_confirm: bool = False,
     ) -> Dict[str, Any]:
         norm_label = (label or "object").strip().lower()
         cat = classify_object_category(norm_label)
@@ -346,9 +347,16 @@ class SemanticMapStore:
                 lm["last_seen_iso"] = _now_iso()
                 return lm
 
-        # Multi-frame confirmation buffer for furniture & closed doors (flat walls can fool a single VLM frame);
-        # LiDAR-verified OPEN doors still pin on 1st sighting so open doorways aren't missed while passing!
-        req_obs = 1 if (cat == "door" and norm_state == "open") else self.min_confirm_observations
+        # Multi-frame confirmation buffer for furniture & closed doors while moving (flat walls can fool a single
+        # motion-blurred VLM frame). LiDAR-verified OPEN doors, AND high-confidence LiDAR-grounded static landmarks
+        # captured during a genuinely stationary dwell frame, confirm immediately so crisp 3-5s stops map cleanly!
+        stationary_static_ok = (
+            bool(stationary_confirm)
+            and str(dist_source) == "lidar_fused"
+            and float(confidence) >= 0.85
+            and cat in ("surface", "door", "furniture")
+        )
+        req_obs = 1 if ((cat == "door" and norm_state == "open") or stationary_static_ok) else self.min_confirm_observations
         if req_obs > 1:
             for cand in list(self._candidates):
                 cx, cy = float(cand["position_xy"][0]), float(cand["position_xy"][1])
@@ -1031,12 +1039,19 @@ def fuse_lidar_vlm_occupancy_grid(
             ux, uy = (vx / vn, vy / vn) if vn > 1e-3 else (1.0, 0.0)
             tx, ty = -uy, ux  # Tangent across the doorway width
             if glass_suspect or st != "open" or (lbl == "glass_door" and st != "open"):
-                half_span = max(0.42, min(0.80, 0.5 * float(lm.get("width_m", 0.90) or 0.90)))
+                is_glass = bool(glass_suspect or lbl == "glass_door")
+                if is_glass:
+                    # Wide, thick lethal virtual wall (2.2 m wide x 0.36 m thick) so Nav2 cannot sneak around glass edges
+                    half_span = max(1.10, 0.5 * float(lm.get("width_m", 2.20) or 2.20))
+                    wall_thick = 0.18
+                else:
+                    half_span = max(0.45, min(0.85, 0.5 * float(lm.get("width_m", 0.95) or 0.95)))
+                    wall_thick = 0.14
                 p0 = (px - half_span * tx, py - half_span * ty)
                 p1 = (px + half_span * tx, py + half_span * ty)
-                _paint_grid_segment(grid, ox, oy, resolution, p0, p1, 0.12, 100)
+                _paint_grid_segment(grid, ox, oy, resolution, p0, p1, wall_thick, 100)
                 stats["closed_doors_sealed"] += 1
-                if glass_suspect or lbl == "glass_door":
+                if is_glass:
                     stats["virtual_walls_stamped"] += 1
             else:
                 p0 = (px - 0.42 * ux, py - 0.42 * uy)

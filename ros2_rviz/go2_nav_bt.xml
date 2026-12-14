@@ -7,7 +7,7 @@
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
+    <RecoveryNode number_of_retries="2" name="NavigateRecovery">
       <PipelineSequence name="NavigateWithReplanning">
         <RateController hz="2.0">
           <RecoveryNode number_of_retries="1" name="ComputePathToPose">
@@ -23,15 +23,15 @@
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
         <RoundRobin name="RecoveryActions">
+          <Spin spin_dist="1.57"/>
           <Sequence name="BackUpAndReplan">
-            <BackUp backup_dist="0.50" backup_speed="0.35"/>
+            <BackUp backup_dist="0.30" backup_speed="0.20"/>
             <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
           </Sequence>
-          <Spin spin_dist="1.57"/>
           <Sequence name="ClearAllAndBackUp">
             <ClearEntireCostmap name="ClearLocalCostmap-Full" service_name="local_costmap/clear_entirely_local_costmap"/>
             <ClearEntireCostmap name="ClearGlobalCostmap-Full" service_name="global_costmap/clear_entirely_global_costmap"/>
-            <BackUp backup_dist="0.45" backup_speed="0.35"/>
+            <BackUp backup_dist="0.25" backup_speed="0.20"/>
           </Sequence>
           <Wait wait_duration="2"/>
         </RoundRobin>

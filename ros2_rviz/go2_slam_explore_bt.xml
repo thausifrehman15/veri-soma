@@ -1,0 +1,36 @@
+<!--
+  Unitree Go2 Nav2 Live-SLAM Exploration Behavior Tree:
+  - Replans global path at 2 Hz against live /go2/fused_map + /scan.
+  - NO blind <BackUp> recovery! In tight office/corridor spaces, blind reversing hits
+    nearby chairs/walls. Reversing is handled ONLY by go2_nav2_explorer when a real
+    front obstruction/stall/overhead canopy is detected (guarded by proprioceptive
+    rear-contact/stall protection in go2_rviz_bridge).
+  - On blocked/unreachable frontiers, clears local costmap, tries a gentle in-place
+    Spin (0.90 rad), and aborts cleanly so go2_nav2_explorer blacklists and picks
+    the next open frontier.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="1" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="2.0">
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+        </RateController>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+      </PipelineSequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <RoundRobin name="RecoveryActions">
+          <Sequence name="ClearLocalAndWait">
+            <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <Wait wait_duration="1"/>
+          </Sequence>
+          <Spin spin_dist="0.90"/>
+        </RoundRobin>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

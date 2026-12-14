@@ -570,6 +570,165 @@ def _read_exact(stream, n: int) -> Optional[bytes]:
     return bytes(buf)
 
 
+class MotionSafetyGuard:
+    """Proprioceptive rear-contact/stall guard and forward glass-bump stall detector.
+
+    Because Go2's Unitree L1 LiDAR is front-mounted (cannot reliably see behind), rear
+    obstruction is detected purely from proprioceptive sensors (odom movement stall,
+    IMU pitch/deceleration spike, and foot_force rear-load imbalance). Forward stall
+    against clear front LiDAR proves an invisible glass barrier.
+    """
+
+    def __init__(
+        self,
+        *,
+        rev_cmd_thresh: float = -0.10,
+        rev_stall_vx_thresh: float = 0.04,
+        rev_move_stall_sec: float = 0.75,
+        rev_contact_sec: float = 0.30,
+        rev_pitch_deg_thresh: float = 6.5,
+        rev_accel_x_thresh: float = 3.5,
+        rev_force_imbalance_thresh: float = 60.0,
+        rev_lockout_sec: float = 2.5,
+        fwd_cmd_thresh: float = 0.16,
+        fwd_stall_vx_thresh: float = 0.04,
+        fwd_stall_sec: float = 1.35,
+        fwd_clear_lidar_m: float = 0.85,
+        fwd_lockout_sec: float = 2.0,
+        straight_cmd_vyaw_max: float = 0.25,
+        still_actual_vyaw_max: float = 0.12,
+    ) -> None:
+        self.rev_cmd_thresh = float(rev_cmd_thresh)
+        self.rev_stall_vx_thresh = float(rev_stall_vx_thresh)
+        self.rev_move_stall_sec = float(rev_move_stall_sec)
+        self.rev_contact_sec = float(rev_contact_sec)
+        self.rev_pitch_deg_thresh = float(rev_pitch_deg_thresh)
+        self.rev_accel_x_thresh = float(rev_accel_x_thresh)
+        self.rev_force_imbalance_thresh = float(rev_force_imbalance_thresh)
+        self.rev_lockout_sec = float(rev_lockout_sec)
+        self.fwd_cmd_thresh = float(fwd_cmd_thresh)
+        self.fwd_stall_vx_thresh = float(fwd_stall_vx_thresh)
+        self.fwd_stall_sec = float(fwd_stall_sec)
+        self.fwd_clear_lidar_m = float(fwd_clear_lidar_m)
+        self.fwd_lockout_sec = float(fwd_lockout_sec)
+        self.straight_cmd_vyaw_max = float(straight_cmd_vyaw_max)
+        self.still_actual_vyaw_max = float(still_actual_vyaw_max)
+
+        self._rev_stall_since: Optional[float] = None
+        self._rev_contact_since: Optional[float] = None
+        self._rev_lockout_until: float = 0.0
+        self._fwd_stall_since: Optional[float] = None
+        self._fwd_lockout_until: float = 0.0
+
+    def evaluate(
+        self,
+        vx: float,
+        vy: float,
+        vyaw: float,
+        now_mono: float,
+        *,
+        actual_vx: float,
+        actual_vyaw: float = 0.0,
+        pitch_deg: float = 0.0,
+        accel_x: float = 0.0,
+        foot_forces: Optional[Sequence[float]] = None,
+        front_lidar_m: Optional[float] = None,
+    ) -> Tuple[float, float, float, Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Return (safe_vx, safe_vy, safe_vyaw, rear_blocked_event, forward_stall_event)."""
+        now = float(now_mono)
+        rear_ev: Optional[Dict[str, Any]] = None
+        fwd_ev: Optional[Dict[str, Any]] = None
+        is_straight_cmd = abs(float(vyaw)) < self.straight_cmd_vyaw_max
+        is_not_rotating = abs(float(actual_vyaw)) < self.still_actual_vyaw_max
+
+        # 1. Proprioceptive Rear Contact / Stall Guard (straight reverse only — never during turns!)
+        if vx < 0.0 and now < self._rev_lockout_until:
+            vx = 0.0
+        elif vx <= self.rev_cmd_thresh and is_straight_cmd:
+            abs_act = abs(float(actual_vx))
+            if abs_act < self.rev_stall_vx_thresh and is_not_rotating:
+                if self._rev_stall_since is None:
+                    self._rev_stall_since = now
+            else:
+                self._rev_stall_since = None
+
+            imu_hit = abs(float(pitch_deg)) >= self.rev_pitch_deg_thresh or abs(float(accel_x)) >= self.rev_accel_x_thresh
+            force_hit = False
+            rear_imbalance = 0.0
+            if foot_forces is not None and len(foot_forces) >= 4:
+                fr, fl, rr, rl = [float(foot_forces[i]) for i in range(4)]
+                rear_imbalance = abs((rr + rl) - (fr + fl))
+                force_hit = rear_imbalance >= self.rev_force_imbalance_thresh
+
+            if (imu_hit or force_hit) and abs_act < 0.08 and is_not_rotating:
+                if self._rev_contact_since is None:
+                    self._rev_contact_since = now
+            else:
+                self._rev_contact_since = None
+
+            reason = ""
+            if self._rev_contact_since is not None and (now - self._rev_contact_since) >= self.rev_contact_sec:
+                reason = "rear_force_contact" if force_hit else "rear_imu_contact"
+            elif self._rev_stall_since is not None and (now - self._rev_stall_since) >= self.rev_move_stall_sec:
+                reason = "rear_movement_stall"
+
+            if reason:
+                vx = 0.0
+                self._rev_lockout_until = now + self.rev_lockout_sec
+                self._rev_stall_since = None
+                self._rev_contact_since = None
+                rear_ev = {
+                    "blocked": True,
+                    "reason": reason,
+                    "actual_vx": round(float(actual_vx), 3),
+                    "pitch_deg": round(float(pitch_deg), 2),
+                    "accel_x": round(float(accel_x), 2),
+                    "rear_force_imbalance": round(rear_imbalance, 1),
+                }
+        else:
+            self._rev_stall_since = None
+            self._rev_contact_since = None
+
+        # 2. Forward Stall Detector (straight forward ONLY — never false-triggers on curved turns!)
+        if vx > 0.0 and now < self._fwd_lockout_until:
+            vx = 0.0
+        elif vx >= self.fwd_cmd_thresh and is_straight_cmd:
+            abs_act = abs(float(actual_vx))
+            lidar_clear = (front_lidar_m is None) or (float(front_lidar_m) >= self.fwd_clear_lidar_m)
+            fwd_imu_hit = abs(float(pitch_deg)) >= self.rev_pitch_deg_thresh or abs(float(accel_x)) >= self.rev_accel_x_thresh
+            fwd_force_hit = False
+            if foot_forces is not None and len(foot_forces) >= 4:
+                fr, fl, rr, rl = [float(foot_forces[i]) for i in range(4)]
+                fwd_force_hit = ((fr + fl) - (rr + rl)) >= self.rev_force_imbalance_thresh
+            if abs_act < self.fwd_stall_vx_thresh and is_not_rotating:
+                if self._fwd_stall_since is None:
+                    self._fwd_stall_since = now
+                elapsed_fwd = now - self._fwd_stall_since
+                stall_reason = ""
+                if lidar_clear and elapsed_fwd >= self.fwd_stall_sec:
+                    stall_reason = "glass_bump_stall"
+                elif (not lidar_clear) and (
+                    elapsed_fwd >= 1.00 or ((fwd_imu_hit or fwd_force_hit) and elapsed_fwd >= 0.35)
+                ):
+                    stall_reason = "front_legs_stall"
+                if stall_reason:
+                    vx = 0.0
+                    self._fwd_lockout_until = now + self.fwd_lockout_sec
+                    self._fwd_stall_since = None
+                    fwd_ev = {
+                        "stalled": True,
+                        "reason": stall_reason,
+                        "actual_vx": round(float(actual_vx), 3),
+                        "front_lidar_m": round(float(front_lidar_m), 2) if front_lidar_m is not None else None,
+                    }
+            else:
+                self._fwd_stall_since = None
+        else:
+            self._fwd_stall_since = None
+
+        return float(vx), float(vy), float(vyaw), rear_ev, fwd_ev
+
+
 class Go2RVizBridgeNode(Node):
     def __init__(
         self,
@@ -612,6 +771,11 @@ class Go2RVizBridgeNode(Node):
             kp_yaw=self.heading_hold_kp,
             yaw_trim_per_vx=float(yaw_trim_per_vx),
         )
+        self._motion_guard = MotionSafetyGuard()
+        self._latest_imu_pitch_deg: float = 0.0
+        self._latest_imu_ax: float = 0.0
+        self._latest_foot_forces: Optional[List[float]] = None
+        self._latest_front_lidar_m: Optional[float] = None
 
         sensor_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -636,6 +800,8 @@ class Go2RVizBridgeNode(Node):
         self.pub_lidar = self.create_publisher(PointCloud2, "/go2/lidar/points", sensor_qos)
         self.pub_scan = self.create_publisher(LaserScan, "/scan", scan_qos)
         self.pub_overhead = self.create_publisher(String, "/go2/safety/overhead_obstacle", 10)
+        self.pub_rear_blocked = self.create_publisher(String, "/go2/safety/rear_blocked", 10)
+        self.pub_forward_stall = self.create_publisher(String, "/go2/safety/forward_stall", 10)
         self.pub_map_walls = self.create_publisher(PointCloud2, "/go2/map_walls", map_qos)
         self.pub_map_free = self.create_publisher(PointCloud2, "/go2/map_free", map_qos)
         self.pub_odom = self.create_publisher(Odometry, "/go2/odom", 10)
@@ -973,6 +1139,18 @@ class Go2RVizBridgeNode(Node):
         )
         self.pub_scan.publish(scan)
         self._last_scan_pub_mono = t_mono
+        # Cache front +/-20 deg minimum valid LiDAR range for forward glass-bump stall detection
+        try:
+            n_r = len(scan.ranges)
+            if n_r >= 36:
+                half_w = max(4, int(round(math.radians(20.0) / max(1e-6, abs(scan.angle_increment)))))
+                mid = int(round((0.0 - scan.angle_min) / max(1e-6, abs(scan.angle_increment))))
+                i0, i1 = max(0, mid - half_w), min(n_r, mid + half_w + 1)
+                vals = [float(r) for r in scan.ranges[i0:i1] if math.isfinite(float(r)) and float(r) >= 0.15]
+                with self._lock:
+                    self._latest_front_lidar_m = min(vals) if vals else 12.0
+        except Exception:
+            pass
 
         # Publish real-time 3D overhead tabletop/canopy safety check from deskewed base_link cloud
         ov_msg = String()
@@ -1047,6 +1225,11 @@ class Go2RVizBridgeNode(Node):
             self._has_sport_imu = True
             self._latest_twist = (vx_b, vy_b, yaw_speed)
             self._has_sport_twist = True
+            try:
+                self._latest_imu_pitch_deg = math.degrees(float(rpy[1]))
+                self._latest_imu_ax = float(imu.accelerometer[0])
+            except Exception:
+                pass
             if self._has_utlidar_odom:
                 return
             self._latest_odom = (
@@ -1056,10 +1239,12 @@ class Go2RVizBridgeNode(Node):
 
     def _on_low_state(self, msg) -> None:
         motors = msg.motor_state
-        if len(motors) >= 12:
-            q = [float(motors[i].q) for i in range(12)]
-            with self._lock:
-                self._latest_joints = q
+        ff = getattr(msg, "foot_force", None)
+        with self._lock:
+            if len(motors) >= 12:
+                self._latest_joints = [float(motors[i].q) for i in range(12)]
+            if ff is not None and len(ff) >= 4:
+                self._latest_foot_forces = [float(ff[i]) for i in range(4)]
 
     def _start_camera_worker(self) -> None:
         worker_script = Path(__file__).resolve().parent / "go2_camera_worker.py"
@@ -1142,8 +1327,37 @@ class Go2RVizBridgeNode(Node):
             with self._lock:
                 current_yaw = float(self._latest_odom[5])
             vx, vy, vyaw = self._heading_hold.apply(vx, vy, vyaw, current_yaw)
-        self._send_motion_cmd(vx, vy, vyaw)
         now_m = time.monotonic()
+        with self._lock:
+            ovx_cur = float(self._latest_twist[0])
+            ow_cur = float(self._latest_twist[2])
+            pitch_cur = float(self._latest_imu_pitch_deg)
+            ax_cur = float(self._latest_imu_ax)
+            ff_cur = list(self._latest_foot_forces) if self._latest_foot_forces is not None else None
+            front_m_cur = self._latest_front_lidar_m
+        vx, vy, vyaw, rear_ev, fwd_ev = self._motion_guard.evaluate(
+            vx,
+            vy,
+            vyaw,
+            now_m,
+            actual_vx=ovx_cur,
+            actual_vyaw=ow_cur,
+            pitch_deg=pitch_cur,
+            accel_x=ax_cur,
+            foot_forces=ff_cur,
+            front_lidar_m=front_m_cur,
+        )
+        if rear_ev is not None:
+            m = String()
+            m.data = json.dumps(rear_ev)
+            self.pub_rear_blocked.publish(m)
+            self.get_logger().warning(f"[SAFETY/REAR-GUARD] Halted reverse: {rear_ev}")
+        if fwd_ev is not None:
+            m = String()
+            m.data = json.dumps(fwd_ev)
+            self.pub_forward_stall.publish(m)
+            self.get_logger().warning(f"[SAFETY/GLASS-BUMP] Forward stall vs clear LiDAR: {fwd_ev}")
+        self._send_motion_cmd(vx, vy, vyaw)
         if (abs(vx) > 0.01 or abs(vy) > 0.01 or abs(vyaw) > 0.01) and (now_m - self._last_cmd_log_mono) >= 1.0:
             self._last_cmd_log_mono = now_m
             with self._lock:

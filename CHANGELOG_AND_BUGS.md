@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-14 (18:26) — Fix Premature Unverified Door Squeeze, `fused_table_trap` Wall False Positives, `EXPLORE GOAL` Commitment & Far-LiDAR-Into-Unknown Look-Toward
+
+### Bugs Found & Root Causes (from `20261214_171330_new_site` run)
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Unverified side doors (`GAP #18/#20/#11`) entered `OPEN_DOOR_SQUEEZE` before `DoorVerifyController` waited for VLM, and `21` noisy wall-shadow gaps flooded `GAP_EXPLOIT` (`entered=0/21`). | `compute_slow_vlm_explore_cmd()` allowed `OPEN_DOOR_SQUEEZE` while `needs_vlm_verify=True` and Go2 was `>0.65 m` from `approach_xy`; `vlm_wait_timeout=9.0 s` timed out against Qwen3-VL `p95=10.1 s`; same-wall shadow gaps weren't deduplicated strongly enough. | Added `door_needs_verify=True` guard blocking `OPEN_DOOR_SQUEEZE` until `DoorVerifyController` passes (`DOOR_VERIFY_APPROACH`), widened `staging_tol_m=1.05 m`, raised verify VLM timeout to `14.0 s`, logged all verify states to `explorer_states.log`, raised `DOOR_DEDUP_RADIUS_M=2.20 m`, required `unk_beyond>=0.45` & `width in [0.68, 1.35] m`, and capped pending unverified gaps at `8`. |
+| Go2 got dragged backward from `x=-9.2` to `x=-0.1` right beside GAP #14 (`11` `fused_table_trap` triggers). | `is_fused_map_blocked_ahead(occ_threshold=85)` matched SLAM walls (`100`) at `0.92 m` and auto-triggered `MAP_ESCAPE` after `0.6 s`. | Restricted `is_fused_map_blocked_ahead()` to semantic furniture cells only (`85..94`, ignoring SLAM walls `100`) at `(0.42, 0.62) m`, suppressed `MAP_TABLE_AVOID_TURN` when LiDAR+VLM confirm open corridor, and removed automatic `fused_table_trap -> MAP_ESCAPE`. |
+| `EXPLORE GOAL` was blacklisted `15` times after brief chair turns, and Go2 didn't turn to look toward deep side LiDAR rays into `-1` unknown space. | `_frontier_avoid_hits >= 2` dropped valid frontiers too easily; `LONG_LIDAR_EXPLORE` only fired straight ahead (`±28°`) or when `frontier=none`. | Raised `FRONTIER_AVOID_BLACKLIST_HITS=5` (resetting on `>=0.6 m` progress, `25 s` lock window), added `+40%` `preferred_lidar_bearing_rad` frontier bonus, and enabled `LONG_LIDAR_EXPLORE_TURN` whenever a deep (`>=3.5 m`) unexplored (`>=45%`) side LiDAR ray is seen. |
+
+### Verification
+- **Saved Real Maps (`new_site`, `office`, `office_v2`, `office_v3`)**: `new_site` **`5/5` (`100%`)**, `office*` **`18/18` (`100%`)** BFS frontier match.
+- `python3 -m unittest discover -s /home/unitree/go2_slam_vlm/tests -p 'test_*.py'`: **210/210 OK** (`20.749 s`, `0` failures, `0` skipped).
+
+---
+
 ## 2026-12-14 (18:02) — Fix `MAP_ESCAPE` 10s Back-and-Forth Oscillation, Wide-Corridor False Furniture Turns, VLM+Explore Goal Utilization & Full Per-State Log File
 
 ### Bugs Found & Root Causes

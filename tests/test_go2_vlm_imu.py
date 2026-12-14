@@ -2954,6 +2954,105 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertIn(why, ("VLM_FRONTIER_WALK", "VLM_CORRIDOR_CRUISE"))
         self.assertGreater(vx, 0.30)
 
+    def test_fused_map_guard_ignores_slam_walls_100_and_only_blocks_furniture_85_94(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import is_fused_map_blocked_ahead
+
+        w, h, res = 60, 60, 0.1
+        ox, oy = -3.0, -3.0
+        # SLAM wall (100) at x=+0.55m directly ahead -> MUST NOT trigger semantic furniture guard!
+        grid_wall = np.zeros((h, w), dtype=np.int16)
+        grid_wall[25:35, 35:37] = 100
+        self.assertFalse(is_fused_map_blocked_ahead(grid_wall.ravel().tolist(), w, h, res, (ox, oy), (0.0, 0.0, 0.0)))
+
+        # Stamped table (90) at x=+0.55m -> MUST trigger semantic furniture guard!
+        grid_tbl = np.zeros((h, w), dtype=np.int16)
+        grid_tbl[28:32, 34:37] = 90
+        self.assertTrue(is_fused_map_blocked_ahead(grid_tbl.ravel().tolist(), w, h, res, (ox, oy), (0.0, 0.0, 0.0)))
+
+    def test_unverified_door_never_squeezes_before_vlm_verify_completes(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import DoorVerifyController, compute_slow_vlm_explore_cmd
+
+        clear_sec = {"front": 1.6, "front_left": 1.5, "left": 1.5, "rear": 2.0, "right": 1.5, "front_right": 1.5}
+        gap = {"valid_scan": True, "narrow_front_m": 2.4, "front_bumper_blocked": False, "rear_clear": True, "gap_found": True, "gap_width_m": 0.95, "gap_bearing_rad": 0.05, "gap_center_front_m": 2.4}
+
+        # With door_needs_verify=True: MUST approach staging cleanly (DOOR_VERIFY_APPROACH), NEVER OPEN_DOOR_SQUEEZE!
+        vx_u, _, why_u = compute_slow_vlm_explore_cmd(
+            clear_sec, 1.0, None, None, scan_valid=True, open_door_bearing_rad=0.05, doorway_gap=gap, door_needs_verify=True
+        )
+        self.assertEqual(why_u, "DOOR_VERIFY_APPROACH")
+        self.assertNotIn("SQUEEZE", why_u)
+        self.assertGreater(vx_u, 0.20)
+
+        # Once verified (door_needs_verify=False): OPEN_DOOR_SQUEEZE engages cleanly!
+        _, _, why_v = compute_slow_vlm_explore_cmd(
+            clear_sec, 1.0, None, None, scan_valid=True, open_door_bearing_rad=0.05, doorway_gap=gap, door_needs_verify=False
+        )
+        self.assertEqual(why_v, "OPEN_DOOR_SQUEEZE")
+
+        # Default staging tolerance is >= 1.0m so Go2 stops & aligns reliably in front of the opening
+        ctrl = DoorVerifyController()
+        self.assertGreaterEqual(ctrl.staging_tol_m, 1.0)
+
+    def test_far_lidar_unexplored_side_ray_attracts_explore_goal_and_turns_to_look(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            compute_slow_vlm_explore_cmd,
+            find_best_frontier_bearing,
+            find_longest_clear_lidar_bearing,
+        )
+
+        # Side ray at +75 deg penetrating 6.5m into unknown (-1) space -> high unexplored_hit_frac
+        w, h, res = 160, 160, 0.1
+        grid = np.full((h, w), -1, dtype=np.int16)
+        grid[70:90, 70:110] = 0   # Free mapped corridor along +X
+        grid[80:105, 75:90] = 0   # Side opening toward +Y (unknown beyond y > +2.5m)
+        angles = np.linspace(-math.pi, math.pi, 360, endpoint=False)
+        ranges = np.full(360, 1.2, dtype=np.float64)
+        ranges[np.abs(angles - math.radians(75.0)) <= math.radians(18.0)] = 6.5
+
+        ll = find_longest_clear_lidar_bearing(
+            ranges.tolist(), float(angles[0]), float(angles[1] - angles[0]),
+            robot_xy_yaw=(0.0, 0.0, 0.0), grid_data=grid.ravel().tolist(), width=w, height=h, resolution=res, origin_xy=(-8.0, -8.0),
+            return_unexplored_frac=True,
+        )
+        self.assertIsNotNone(ll)
+        self.assertGreaterEqual(ll[2], 0.45)
+
+        # Tactical controller turns to look down unexplored side ray when no forward frontier exists!
+        clear_sec = {"front": 2.0, "front_left": 2.0, "left": 3.5, "rear": 2.0, "right": 1.2, "front_right": 1.2}
+        vx, vyaw, why = compute_slow_vlm_explore_cmd(
+            clear_sec, 1.0, None, frontier_bearing_rad=2.4, scan_valid=True,
+            long_lidar_bearing_rad=ll[0], long_lidar_unexplored=True,
+        )
+        self.assertEqual(why, "LONG_LIDAR_EXPLORE_TURN")
+        self.assertGreater(vyaw, 0.5)
+
+        # Preferred far-LiDAR bearing boosts aligned frontier in find_best_frontier_bearing()
+        f_pick = find_best_frontier_bearing(
+            grid.ravel().tolist(), w, h, res, (-8.0, -8.0), (0.0, 0.0, 0.0),
+            preferred_lidar_bearing_rad=math.pi / 2.0,
+        )
+        self.assertIsNotNone(f_pick)
+
+    def test_door_queue_dedup_22m_and_frontier_commit_survives_brief_chair_avoid(self) -> None:
+        from ros2_rviz.go2_vlm_explorer import (
+            DOOR_AVOID_DEFER_HITS,
+            DOOR_DEDUP_RADIUS_M,
+            DeferredDoorQueue,
+            FRONTIER_AVOID_BLACKLIST_HITS,
+        )
+
+        self.assertGreaterEqual(DOOR_DEDUP_RADIUS_M, 2.0)
+        self.assertGreaterEqual(FRONTIER_AVOID_BLACKLIST_HITS, 5)
+        self.assertGreaterEqual(DOOR_AVOID_DEFER_HITS, 5)
+
+        # Two noisy wall-shadow detections 1.9m apart on the SAME wall normal merge into 1 gap!
+        q = DeferredDoorQueue()
+        _, ev1 = q.enqueue((0.0, 5.0), (0.0, 6.5), (0.0, 4.1), math.pi / 2.0, needs_vlm_verify=True)
+        _, ev2 = q.enqueue((1.9, 5.0), (1.9, 6.5), (1.9, 4.1), math.pi / 2.0, needs_vlm_verify=True)
+        self.assertIsNotNone(ev1)
+        self.assertIsNone(ev2)
+        self.assertEqual(q.pending_count(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

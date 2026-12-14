@@ -144,7 +144,7 @@ veri-soma/
 │   ├── requirements_gpu.txt         # Isolated venv dependencies for external GPU QLoRA training
 │   └── evaluate_ablation.py         # Generate conference Markdown/JSON ablation tables
 ├── docs/ & results/                 # Qwen3-VL live runbook (`docs/qwen3_live.md`), handle-rule report (`results/handle_rule/20261211/`) & paper verification JSONs
-└── tests/                           # 206 unit tests: ROS/SLAM & VERI-SOMA IMU/VLM/Explorer (83), Qwen3 glass/handle/entry/quality/streaming (95), editor/collection/stability (28) + corridor replay fixture
+└── tests/                           # 210 unit tests: ROS/SLAM & VERI-SOMA IMU/VLM/Explorer (87), Qwen3 glass/handle/entry/quality/streaming (95), editor/collection/stability (28) + corridor replay fixture
 ```
 
 ---

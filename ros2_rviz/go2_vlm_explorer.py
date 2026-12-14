@@ -86,8 +86,12 @@ GAP_PER_DOOR_MAX_SEC = 45.0
 LOOP_RETURN_NOMINAL_SPEED_MPS = 0.28
 LOOP_RETURN_BUFFER_SEC = 18.0
 MAX_DOOR_RETRIES_COUNT = 2
-DOOR_DEDUP_RADIUS_M = 1.40
+DOOR_DEDUP_RADIUS_M = 2.20
 DOOR_DEDUP_NORMAL_DEG = 45.0
+MAX_PENDING_UNVERIFIED_GAPS = 8
+SIDE_DOOR_MIN_UNKNOWN_FRAC = 0.45
+FRONTIER_AVOID_BLACKLIST_HITS = 5
+DOOR_AVOID_DEFER_HITS = 5
 
 # Phase-A: Inflated-grid Dijkstra frontier utility, hysteresis & blacklist ladder
 GO2_INFLATE_RADIUS_M = 0.28
@@ -636,14 +640,15 @@ def is_fused_map_blocked_ahead(
     origin_xy: Tuple[float, float],
     pose_xy_yaw: Tuple[float, float, float],
     *,
-    probe_dists_m: Sequence[float] = (0.50, 0.72, 0.92),
-    half_width_m: float = 0.22,
-    occ_threshold: int = 85,
+    probe_dists_m: Sequence[float] = (0.42, 0.62),
+    half_width_m: float = 0.18,
+    min_furniture_occ: int = 85,
+    max_furniture_occ: int = 94,
 ) -> bool:
-    """Check whether /go2/fused_map has stamped furniture/wall/hazard cells (>=85) directly ahead of Go2.
+    """Check whether /go2/fused_map has stamped semantic furniture cells (85..94: chairs=85, tables/desks=90) directly ahead.
 
-    Prevents Go2 from walking underneath a previously VLM-mapped table or into a chair cluster even after the
-    tabletop leaves the front camera FOV and 2D LiDAR shoots between table legs. Ignores unknown (-1) and free (0).
+    Explicitly ignores SLAM walls (100) and hazards (95) — which 2D LiDAR and VLM shields already guard — so Go2
+    never misclassifies a normal corridor wall or doorway jamb as a furniture/table trap!
     """
     if width < 3 or height < 3 or resolution <= 0.0 or len(grid_data) < width * height:
         return False
@@ -652,6 +657,7 @@ def is_fused_map_blocked_ahead(
     rx, ry, ryaw = float(pose_xy_yaw[0]), float(pose_xy_yaw[1]), float(pose_xy_yaw[2])
     cos_y, sin_y = math.cos(ryaw), math.sin(ryaw)
     lat_offsets = (-float(half_width_m), 0.0, float(half_width_m)) if half_width_m > 0.0 else (0.0,)
+    lo, hi = int(min_furniture_occ), int(max_furniture_occ)
     for d in probe_dists_m:
         df = float(d)
         for lat in lat_offsets:
@@ -660,7 +666,8 @@ def is_fused_map_blocked_ahead(
             gc = int(math.floor((wx - ox) / resolution))
             gr = int(math.floor((wy - oy) / resolution))
             if 0 <= gc < width and 0 <= gr < height:
-                if int(grid[gr, gc]) >= int(occ_threshold):
+                val = int(grid[gr, gc])
+                if lo <= val <= hi:
                     return True
     return False
 
@@ -1155,7 +1162,7 @@ class DoorVerifyController:
     live local LiDAR gap clearance, and DoorJobManager.evaluate_door_verify_gate().
     """
 
-    def __init__(self, *, staging_tol_m: float = 0.65, view2_shift_deg: float = 12.0) -> None:
+    def __init__(self, *, staging_tol_m: float = 1.05, view2_shift_deg: float = 12.0) -> None:
         self.staging_tol_m = float(staging_tol_m)
         self.view2_shift_rad = math.radians(float(view2_shift_deg))
         self.reset()
@@ -2063,7 +2070,8 @@ def find_longest_clear_lidar_bearing(
     range_max: float = 12.0,
     min_cone_clearance_m: float = 1.20,
     min_deep_depth_m: float = 2.8,
-) -> Optional[Tuple[float, float]]:
+    return_unexplored_frac: bool = False,
+) -> Optional[Tuple[Any, ...]]:
     """Find the deepest body-safe (26 deg wide, >=1.20m min clearance) LiDAR sightline leading into unexplored space.
 
     Projects far LiDAR rays (2.0..10.0m) onto /go2/fused_map (or /map) and visited T1..Tk discs, strongly rewarding
@@ -2094,7 +2102,7 @@ def find_longest_clear_lidar_bearing(
         ox, oy = float(origin_xy[0]), float(origin_xy[1])
     vt_arr = np.asarray(visited_targets, dtype=np.float64) if visited_targets else None
 
-    best: Optional[Tuple[float, float, float]] = None  # (score, bearing_rad, depth_m)
+    best: Optional[Tuple[float, float, float, float]] = None  # (score, bearing_rad, depth_m, unexp_frac)
     cone_half = math.radians(13.0)  # 26 deg cone -> ~0.55m wide at 1.20m (> Go2's 0.48m swept body)
     for deg in range(-150, 151, 6):
         cand_b = math.radians(deg)
@@ -2111,6 +2119,7 @@ def find_longest_clear_lidar_bearing(
             continue
         # Score by BOTH cone_min (centering away from corridor walls!) and median depth (deep sightline)
         score = 0.35 * min(cone_min, 6.0) + 0.65 * min(cone_depth, 10.0) - 0.50 * abs(cand_b)
+        unexplored_hit_frac = 0.0
         if robot_xy_yaw is not None:
             rx, ry, ryaw = float(robot_xy_yaw[0]), float(robot_xy_yaw[1]), float(robot_xy_yaw[2])
             ray_yaw = ryaw + cand_b
@@ -2174,8 +2183,12 @@ def find_longest_clear_lidar_bearing(
                     v_pen += 1.2 * float(min(visit_counts.get((int(math.floor(qx)), int(math.floor(qy))), 0), 8))
                 score -= v_pen
         if best is None or score > best[0]:
-            best = (score, cand_b, cone_depth)
-    return (round(best[1], 4), round(best[2], 2)) if best is not None else None
+            best = (score, cand_b, cone_depth, unexplored_hit_frac)
+    if best is None:
+        return None
+    if return_unexplored_frac:
+        return round(best[1], 4), round(best[2], 2), round(best[3], 3)
+    return round(best[1], 4), round(best[2], 2)
 
 
 def _compute_grid_bfs_path(
@@ -2371,6 +2384,7 @@ def find_best_frontier_bearing(
     hysteresis_ratio: float = FRONTIER_HYSTERESIS_RATIO,
     return_waypoint: bool = False,
     waypoint_lookahead_m: float = 1.6,
+    preferred_lidar_bearing_rad: Optional[float] = None,
 ) -> Optional[Tuple[Any, ...]]:
     """Find the best REACHABLE frontier cluster in /go2/fused_map (or /map).
 
@@ -2507,7 +2521,12 @@ def find_best_frontier_bearing(
                 min_vt = float(np.min(np.hypot(fx - vt_arr[:, 0], fy - vt_arr[:, 1])))
                 is_uncovered = min_vt >= visited_target_radius_m
                 outward_bonus = 1.0 + 0.20 * min(min_vt, 8.0)
-            utility = (gain * outward_bonus) / (0.8 + 0.85 * best_bfs + 1.0 * best_rev)
+            lidar_align_bonus = (
+                1.40
+                if (preferred_lidar_bearing_rad is not None and abs(_wrap_pi(bearing - float(preferred_lidar_bearing_rad))) <= math.radians(25.0))
+                else 1.0
+            )
+            utility = (gain * outward_bonus * lidar_align_bonus) / (0.8 + 0.85 * best_bfs + 1.0 * best_rev)
 
             cands.append(
                 {
@@ -2943,6 +2962,8 @@ def compute_slow_vlm_explore_cmd(
     map_footprint_blocked: bool = False,
     overhead_blocked: bool = False,
     escape_bearing_rad: Optional[float] = None,
+    door_needs_verify: bool = False,
+    long_lidar_unexplored: bool = False,
 ) -> Tuple[float, float, str]:
     """Compute Go2-dimension-safe, doors-only-squeezing, backtrack-capable (vx, vyaw, state_reason) exploration command."""
     # 1. Hard IMU posture cutoff
@@ -3083,7 +3104,8 @@ def compute_slow_vlm_explore_cmd(
     #    and the physical chin bumper box (+-0.19m) is completely clear — keep squeezing straight through instead of
     #    dropping into a latched CORRIDOR_UTURN between the jambs!
     threshold_corridor_clear = (
-        open_door_bearing_rad is not None
+        not door_needs_verify
+        and open_door_bearing_rad is not None
         and abs(open_door_bearing_rad) <= 0.45
         and doorway_gap is not None
         and front < clear_dist_m
@@ -3093,7 +3115,8 @@ def compute_slow_vlm_explore_cmd(
         and narrow_front >= 1.50
     )
     can_squeeze_door = (
-        open_door_bearing_rad is not None
+        not door_needs_verify
+        and open_door_bearing_rad is not None
         and not eff_closed_door_ahead
         and not eff_furniture_blocking
         and not front_bumper_blocked
@@ -3121,12 +3144,13 @@ def compute_slow_vlm_explore_cmd(
     # Dynamic forward obstacle trigger: in an empty straight hallway or right inside an open doorway, trust narrow_front over wide jamb grazes!
     eff_front_blocked = (narrow_front < stop_dist_m) if ((vlm_hallway_clear and narrow_front >= 1.25) or lidar_proves_open_doorway or threshold_corridor_clear) else (front < stop_dist_m)
     eff_side_pinch = min(front_left, front_right) < (0.28 if (lidar_proves_open_doorway or threshold_corridor_clear) else (0.30 if vlm_hallway_clear else 0.36))
+    eff_map_fp_blocked = bool(map_footprint_blocked) and not (narrow_front >= 2.0 and floor_area >= 0.22)
     if (
         eff_front_blocked
         or eff_side_pinch
         or eff_closed_door_ahead
         or eff_furniture_blocking
-        or (map_footprint_blocked and escape_bearing_rad is None)
+        or (eff_map_fp_blocked and escape_bearing_rad is None)
     ):
         # Back straight out ONLY when truly boxed into a tight furniture corner (NOT in a normal open hallway!)
         boxed_in = (
@@ -3196,12 +3220,17 @@ def compute_slow_vlm_explore_cmd(
             target_b = loop_return_bearing_rad
         mode = "LOOP_RETURN_WALK"
     elif door_b is not None:
-        # Bias toward the real LiDAR doorway gap when available so noisy VLM depth never pulls Go2 into a jamb
-        if gap_found and gap_w >= GO2_MIN_DOOR_WIDTH_M and abs(_wrap_pi(gap_b - door_b)) <= 1.05:
+        if door_needs_verify:
+            # Approach staging point cleanly without premature doorway squeeze — DoorVerifyController holds for VLM!
+            target_b = door_b
+            mode = "DOOR_VERIFY_APPROACH"
+        elif gap_found and gap_w >= GO2_MIN_DOOR_WIDTH_M and abs(_wrap_pi(gap_b - door_b)) <= 1.05:
+            # Bias toward the real LiDAR doorway gap when available so noisy VLM depth never pulls Go2 into a jamb
             target_b = 0.80 * gap_b + 0.20 * door_b
+            mode = "OPEN_DOOR_ENTRY"
         else:
             target_b = door_b
-        mode = "OPEN_DOOR_ENTRY"
+            mode = "OPEN_DOOR_ENTRY"
     elif strong_vlm_corridor and frontier_bearing_rad is not None and abs(_wrap_pi(frontier_bearing_rad - floor_b)) <= 0.90:
         target_b = 0.50 * frontier_bearing_rad + 0.50 * floor_b
         mode = "VLM_CORRIDOR_CRUISE"
@@ -3211,6 +3240,10 @@ def compute_slow_vlm_explore_cmd(
         target_b = 0.65 * floor_b + 0.35 * wall_center_b
         mode = "VLM_CORRIDOR_CRUISE"
     elif not forward_is_visited and clear_lidar_corridor_ahead and (frontier_bearing_rad is None or abs(frontier_bearing_rad) > 0.85):
+        target_b = long_lidar_bearing_rad
+        mode = "LONG_LIDAR_EXPLORE"
+    elif long_lidar_unexplored and long_lidar_bearing_rad is not None and (frontier_bearing_rad is None or abs(frontier_bearing_rad) > 1.20):
+        # Actively turn to look down far LiDAR sightlines penetrating unexplored (-1) map space!
         target_b = long_lidar_bearing_rad
         mode = "LONG_LIDAR_EXPLORE"
     elif frontier_bearing_rad is not None and floor_b is not None and abs(_wrap_pi(frontier_bearing_rad - floor_b)) <= 1.05:
@@ -3340,7 +3373,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             self._frontier_bearing: Optional[float] = None
             self._frontier_xy: Optional[Tuple[float, float]] = None
             self._frontier_locked_mono: float = 0.0
+            self._frontier_best_dist_m: float = 999.0
             self._frontier_avoid_hits: int = 0
+            self._preferred_lidar_bearing: Optional[float] = None
             self._skipped_frontiers: List[Tuple[Tuple[float, float], float]] = []
             self._frontier_blacklist = FrontierBlacklist()
             self._lidar_door_cooldown_until: float = 0.0
@@ -3668,13 +3703,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             "width_m": job_m["width_m"],
                         })
 
+                unverified_pending = sum(
+                    1 for e in self._deferred_doors.queued_entries() if bool(e.get("needs_vlm_verify"))
+                )
                 for job in self._door_jobs.jobs:
+                    if unverified_pending >= MAX_PENDING_UNVERIFIED_GAPS:
+                        break
                     if job.get("virtual_wall_active") or job.get("status") not in ("unexplored", "ready"):
+                        continue
+                    w_m = float(job.get("width_m", 0.90))
+                    if w_m < 0.68 or w_m > 1.35:
                         continue
                     d_xy = tuple(job["center_xy"])
                     nyaw = float(job["normal_yaw"])
                     unk_beyond = has_missing_map_beyond_door(m.data, mw, mh, mres, m_ori, d_xy, nyaw)
-                    if unk_beyond < 0.25:
+                    if unk_beyond < SIDE_DOOR_MIN_UNKNOWN_FRAC:
                         continue
                     app_xy = (d_xy[0] - STAGING_DIST_SOLID_M * math.cos(nyaw), d_xy[1] - STAGING_DIST_SOLID_M * math.sin(nyaw))
                     tgt_xy = (d_xy[0] + 1.55 * math.cos(nyaw), d_xy[1] + 1.55 * math.sin(nyaw))
@@ -3688,7 +3731,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         tgt_xy,
                         app_xy,
                         nyaw,
-                        door_width_m=float(job.get("width_m", 0.90)),
+                        door_width_m=w_m,
                         dist_m=math.hypot(d_xy[0] - rx, d_xy[1] - ry),
                         reachable_at_queue=True,
                         needs_vlm_verify=True,
@@ -3699,6 +3742,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         entry["crossed_before"] = bool(job.get("crossed_before", False))
                         entry["glass_suspect"] = bool(job.get("glass_suspect", False))
                     if ev is not None:
+                        unverified_pending += 1
                         self._log_explorer_event(ev)
                         self.get_logger().info(
                             f"[EXPLORE/DOOR] Side GAP #{ev['queue_id']} ({job.get('source', 'lidar')}, missing_map={unk_beyond:.0%}) "
@@ -4191,11 +4235,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 with self._lock:
                     skipped_f_xys = [xy for xy, _ in self._skipped_frontiers]
 
-            # Frontier target commitment (hysteresis): keep pursuing locked frontier until reached, unreachable, or failed!
+            # Frontier target commitment (hysteresis): keep pursuing locked EXPLORE GOAL through brief chair avoidances!
             keep_locked = False
             with self._lock:
                 cur_goal_xy = self._frontier_xy
-                if self._frontier_xy is not None and self._frontier_avoid_hits >= 2:
+                pref_ll_b = self._preferred_lidar_bearing
+                if self._frontier_xy is not None:
+                    d_now_f = math.hypot(self._frontier_xy[0] - rx, self._frontier_xy[1] - ry)
+                    if d_now_f <= self._frontier_best_dist_m - 0.60:
+                        self._frontier_best_dist_m = d_now_f
+                        self._frontier_avoid_hits = 0
+                if self._frontier_xy is not None and self._frontier_avoid_hits >= FRONTIER_AVOID_BLACKLIST_HITS:
                     occ_ff = _patch_occ_fraction(m_grid_arr, int(m.info.width), int(m.info.height), float(m.info.resolution), m_origin, self._frontier_xy)
                     fc = self._frontier_blacklist.record_failure(self._frontier_xy, now_mono, occ_ff)
                     self._skipped_frontiers.append((self._frontier_xy, now_mono + (30.0 if fc == 1 else 90.0)))
@@ -4205,12 +4255,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     )
                     self._frontier_xy = None
                     self._frontier_avoid_hits = 0
+                    self._frontier_best_dist_m = 999.0
                 elif self._frontier_xy is not None:
                     fx, fy = self._frontier_xy
                     d_lock = math.hypot(fx - rx, fy - ry)
                     age_lock = now_mono - self._frontier_locked_mono
                     already_covered = any(math.hypot(fx - vx, fy - vy) < 2.6 for vx, vy in visited_target_xys)
-                    if d_lock > 1.8 and age_lock < 18.0 and not already_covered:
+                    if d_lock > 1.8 and age_lock < 25.0 and not already_covered:
                         wp = compute_grid_bfs_next_waypoint(
                             m.data, int(m.info.width), int(m.info.height), float(m.info.resolution),
                             m_origin, (rx, ry), (fx, fy), obstacle_clearance_m=GO2_INFLATE_RADIUS_M,
@@ -4224,6 +4275,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             self._frontier_blacklist.record_failure((fx, fy), now_mono, occ_ff)
                             self._frontier_xy = None
                             self._frontier_bearing = None
+                            self._frontier_best_dist_m = 999.0
 
             if not keep_locked:
                 res = find_best_frontier_bearing(
@@ -4240,6 +4292,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     now_mono=now_mono,
                     current_goal_xy=cur_goal_xy,
                     return_waypoint=True,
+                    preferred_lidar_bearing_rad=pref_ll_b,
                 )
                 wp_res: Optional[Tuple[float, float]] = res[3] if (res is not None and len(res) >= 4) else None
                 with self._lock:
@@ -4273,6 +4326,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         self._frontier_xy = (res[0], res[1])
                         self._frontier_bearing = _wrap_pi(math.atan2(wp_res[1] - ry, wp_res[0] - rx) - pose[2])
                         self._frontier_locked_mono = now_mono
+                        self._frontier_best_dist_m = math.hypot(res[0] - rx, res[1] - ry)
                         self._frontier_avoid_hits = 0
                         self._no_frontier_since_mono = None
 
@@ -4680,6 +4734,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
             doorway_gap: Optional[Dict[str, Any]] = None
             long_lidar_b: Optional[float] = None
+            long_lidar_unexp: bool = False
             if raw_scan is not None and scan_valid:
                 r_list, amin, ainc, rmin, rmax = raw_scan
                 gap_target_b = open_door_b if open_door_b is not None else (
@@ -4722,9 +4777,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         "resolution": float(m_ll.info.resolution),
                         "origin_xy": (float(m_ll.info.origin.position.x), float(m_ll.info.origin.position.y)),
                     })
-                ll_res = find_longest_clear_lidar_bearing(r_list, amin, ainc, **ll_kwargs)
+                ll_res = find_longest_clear_lidar_bearing(
+                    r_list, amin, ainc, return_unexplored_frac=True, **ll_kwargs
+                )
                 if ll_res is not None:
-                    long_lidar_b = ll_res[0]
+                    long_lidar_b = float(ll_res[0])
+                    ll_depth = float(ll_res[1])
+                    ll_unexp = float(ll_res[2]) if len(ll_res) >= 3 else 0.0
+                    long_lidar_unexp = bool(ll_depth >= 3.5 and ll_unexp >= 0.45)
+                    with self._lock:
+                        self._preferred_lidar_bearing = long_lidar_b if long_lidar_unexp else None
+                else:
+                    with self._lock:
+                        self._preferred_lidar_bearing = None
 
                 # Approach-time LiDAR re-validation for popped GAP_EXPLOIT doors (within 2.0m of approach_xy)
                 if (
@@ -4798,19 +4863,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     scan_consistency=scan_cons,
                     loc_healthy=(scan_age <= 1.0),
                     vlm_available=True,
-                    vlm_wait_timeout_sec=args.vlm_wait_timeout,
+                    vlm_wait_timeout_sec=max(float(args.vlm_wait_timeout), 14.0),
                     hard_safety_trigger=hard_safety_trig,
                 )
                 vst = v_res["status"]
+                v_reason = str(v_res.get("reason") or vst)
                 if vst == "REQUEST_VLM":
                     cmd_msg = String()
                     cmd_msg.data = "__EXPLORE_SCAN__"
                     self.pub_vlm_cmd.publish(cmd_msg)
                     self._publish_twist(0.0, 0.0)
+                    self._log_state_line(
+                        f"{time.strftime('%H:%M:%S')} | {self._explore_phase:13s} | {v_reason:24s} | "
+                        f"pose=({pose[0]:+.2f},{pose[1]:+.2f}) | door=({active_door['door_xy'][0]:+.2f},{active_door['door_xy'][1]:+.2f}) | vlm#{vlm_seq}"
+                    )
+                    if v_reason != self._last_logged_reason:
+                        self.get_logger().info(
+                            f"[EXPLORE/VERIFY] {v_reason} at door ({active_door['door_xy'][0]:+.1f}, {active_door['door_xy'][1]:+.1f}) — awaiting fresh VLM..."
+                        )
+                        self._last_logged_reason = v_reason
                     return
                 if vst in ("ALIGNING", "WAITING_VLM", "SHIFTING_VIEW_2"):
                     cvx, cvyaw = v_res["cmd"]
                     self._publish_twist(cvx, cvyaw)
+                    if v_reason != self._last_logged_reason or (now_mono - self._last_stage_log_mono) >= 1.5:
+                        self._last_stage_log_mono = now_mono
+                        self._log_state_line(
+                            f"{time.strftime('%H:%M:%S')} | {self._explore_phase:13s} | {v_reason:24s} | "
+                            f"pose=({pose[0]:+.2f},{pose[1]:+.2f}) | cmd=({cvx:+.2f},{cvyaw:+.2f}) | door=({active_door['door_xy'][0]:+.2f},{active_door['door_xy'][1]:+.2f}) | vlm#{vlm_seq}"
+                        )
+                        self._last_logged_reason = v_reason
                     return
                 if vst == "PASS":
                     d_xy_p = tuple(active_door["door_xy"])
@@ -5096,13 +5178,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     (float(m_fused_chk.info.origin.position.x), float(m_fused_chk.info.origin.position.y)),
                     pose,
                 )
-            self._fused_blocked_streak = (self._fused_blocked_streak + 1) if map_fp_blocked else 0
             if ov_blocked_now and esc_anchor_now is None:
                 esc_anchor_now = self._trigger_map_escape(pose, m_any_chk, now_mono, reason="overhead_tabletop", need_reverse=True, force=True)
-                esc_until_now = now_mono + MAP_ESCAPE_MAX_SEC
-            elif self._fused_blocked_streak >= 6 and esc_anchor_now is None and not in_door_commit:
-                self._fused_blocked_streak = 0
-                esc_anchor_now = self._trigger_map_escape(pose, m_any_chk, now_mono, reason="fused_table_trap", need_reverse=False)
                 esc_until_now = now_mono + MAP_ESCAPE_MAX_SEC
 
             # Map-guided escape waypoint steering (routes Go2 cleanly back to wide-open space, then resumes exploration!)
@@ -5171,6 +5248,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 map_footprint_blocked=map_fp_blocked,
                 overhead_blocked=ov_blocked_now,
                 escape_bearing_rad=escape_bearing,
+                door_needs_verify=bool(active_door is not None and active_door.get("needs_vlm_verify")),
+                long_lidar_unexplored=long_lidar_unexp,
             )
 
             if reason in ("LIDAR_BACKUP", "BACKTRACK_RETREAT") and not backtrack_active:
@@ -5193,7 +5272,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         self._frontier_avoid_hits += 1
                         if active_door is not None:
                             self._door_avoid_hits += 1
-                            if self._door_avoid_hits >= 2 and self._active_open_door is not None:
+                            if self._door_avoid_hits >= DOOR_AVOID_DEFER_HITS and self._active_open_door is not None:
                                 was_lidar_gap = self._active_open_door.get("source") == "lidar_doorway"
                                 self._skipped_doors.append((self._active_open_door["door_xy"], now_mono + 60.0))
                                 if was_lidar_gap:

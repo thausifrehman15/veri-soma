@@ -31,6 +31,21 @@ while [ $# -gt 0 ]; do
             USE_REACTIVE=1
             shift
             ;;
+        --mode)
+            REQ_MODE="${2:-belief}"
+            case "${REQ_MODE}" in
+                belief_graph)
+                    EXTRA_ARGS+=(--mode belief --enable-topo-graph)
+                    ;;
+                belief_graph_chooser)
+                    EXTRA_ARGS+=(--mode vlm_chooser --enable-topo-graph)
+                    ;;
+                *)
+                    EXTRA_ARGS+=(--mode "${REQ_MODE}")
+                    ;;
+            esac
+            shift 2
+            ;;
         --*)
             EXTRA_ARGS+=("$1")
             shift
@@ -68,17 +83,21 @@ if ip link show "${IFACE}" >/dev/null 2>&1; then
 fi
 
 SLAM_PID=""
+SAFETY_PID=""
 VLM_PID=""
 NAV2_PID=""
 
 cleanup() {
     trap - INT TERM EXIT
     echo ""
-    echo "[site-launch] Stopping Go2 safely (publishing zero /cmd_vel and shutting down Nav2 + VLM + SLAM)..."
+    echo "[site-launch] Stopping Go2 safely (publishing zero /cmd_vel and shutting down Nav2 + Safety + VLM + SLAM)..."
     timeout 2 ros2 topic pub --once /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.0, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}" >/dev/null 2>&1 || true
     if [ -n "${NAV2_PID}" ] && kill -0 "${NAV2_PID}" 2>/dev/null; then
         pkill -INT -P "${NAV2_PID}" 2>/dev/null || true
         kill -INT "${NAV2_PID}" 2>/dev/null || true
+    fi
+    if [ -n "${SAFETY_PID}" ] && kill -0 "${SAFETY_PID}" 2>/dev/null; then
+        kill -INT "${SAFETY_PID}" 2>/dev/null || true
     fi
     if [ -n "${VLM_PID}" ] && kill -0 "${VLM_PID}" 2>/dev/null; then
         kill -INT "${VLM_PID}" 2>/dev/null || true
@@ -92,6 +111,7 @@ cleanup() {
         kill -TERM "${NAV2_PID}" 2>/dev/null || true
     fi
     wait "${NAV2_PID}" 2>/dev/null || true
+    wait "${SAFETY_PID}" 2>/dev/null || true
     wait "${VLM_PID}" 2>/dev/null || true
     wait "${SLAM_PID}" 2>/dev/null || true
 }
@@ -133,7 +153,7 @@ done
 
 if [ "${USE_REACTIVE}" -eq 1 ]; then
     echo "3/3 Launching legacy reactive autonomous explorer (auto-saving to maps/${SITE_NAME})..."
-    python3 "${REPO_ROOT}/ros2_rviz/go2_vlm_explorer.py" \
+    python3 "${REPO_ROOT}/legacy/go2_vlm_explorer.py" \
         --explore-strategy two_phase \
         --min-battery-soc 5.0 \
         --auto-save-map "${SITE_NAME}" \
@@ -141,10 +161,15 @@ if [ "${USE_REACTIVE}" -eq 1 ]; then
     exit 0
 fi
 
-echo "3/4 Starting Nav2 Live-SLAM navigation stack (using /go2/fused_map + live /scan)..."
-ros2 launch nav2_bringup navigation_launch.py \
+echo "3/5 Starting Standalone Safety Monitor (10 Hz, 0.5s /cmd_vel_nav deadman, sole /cmd_vel publisher)..."
+python3 "${REPO_ROOT}/ros2_rviz/go2_safety_monitor.py" \
+    --params-file "${REPO_ROOT}/ros2_rviz/go2_explorer_params.yaml" \
+    >/tmp/go2_site_launch_logs/safety.log 2>&1 &
+SAFETY_PID=$!
+
+echo "4/5 Starting Gated Nav2 Live-SLAM navigation stack (/cmd_vel_nav -> go2_safety_monitor -> /cmd_vel)..."
+ros2 launch "${REPO_ROOT}/ros2_rviz/launch_nav2_gated.py" \
     use_sim_time:=false \
-    use_composition:=False \
     autostart:=true \
     params_file:="${REPO_ROOT}/ros2_rviz/nav2_go2_slam_params.yaml" \
     >/tmp/go2_site_launch_logs/nav2.log 2>&1 &

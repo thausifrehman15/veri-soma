@@ -51,14 +51,17 @@ try:
 except ImportError:
     CognitiveDecision = Any  # type: ignore[assignment,misc]
     SomaCognitiveEngine = None  # type: ignore[assignment]
+from vlm.belief_state import BeliefStore, compute_vlm_staleness_scale
 from vlm.semantic_map import (
     SemanticMapStore,
     classify_object_category,
     classify_object_persistence,
+    clear_robot_footprint_on_fused_grid,
     compute_station_approach_pose,
     fuse_lidar_vlm_occupancy_grid,
 )
 from vlm.sensor_context import (
+    GO2_CAMERA_HFOV_RAD,
     GeoStatus,
     GeometricUncertaintyMonitor,
     IMUKeyframeGate,
@@ -68,11 +71,12 @@ from vlm.sensor_context import (
     VALID_HAZARD_TYPES,
     build_multimodal_prompt_context,
     detect_straight_pathway_from_scan,
+    lookup_lidar_range_at_bearing,
     project_vlm_object_to_map,
     resolve_door_open_state,
     verify_and_filter_vlm_objects,
 )
-from vlm.vlm_client import VLMConfig, create_vlm_client
+from vlm.vlm_client import VLMConfig, create_vlm_client, rank_frontier_candidates
 from vlm.visual_align import VisualLoopClosureMonitor, extract_bbox_visual_descriptor
 from live_vlm.go2_vlm_stability import StaticInferenceGate
 
@@ -594,6 +598,10 @@ class Go2SomaVLMNode(Node):
             min_confirm_observations=args.min_confirm_obs,
             temp_ttl_sec=args.temp_ttl_sec,
         )
+        self.belief_store = BeliefStore()
+        self._traversed_poses_xy: List[Tuple[float, float]] = []
+        self._last_frontier_choice: Optional[Dict[str, Any]] = None
+        self._pending_rank_candidates: Optional[Tuple[List[Dict[str, Any]], str]] = None
         self._published_lm_ids: set = set()
         self._published_person_ids: set = set()
         self._vlm_call_count: int = 0
@@ -713,7 +721,10 @@ class Go2SomaVLMNode(Node):
         )
         self.pub_hud_img = self.create_publisher(CompressedImage, "/go2/vlm/annotated_image/compressed", hud_qos)
         self.pub_goal = self.create_publisher(PoseStamped, "/goal_pose", 10)
-        self.pub_cmd_vel = self.create_publisher(Twist, "/cmd_vel", 10)
+        cmd_vel_topic = str(getattr(args, "cmd_vel_topic", "") or "").strip()
+        if not cmd_vel_topic:
+            cmd_vel_topic = "/cmd_vel_nav" if getattr(args, "mode", "map") == "map" else "/cmd_vel"
+        self.pub_cmd_vel = self.create_publisher(Twist, cmd_vel_topic, 10)
         self._nav_client = (
             ActionClient(self, NavigateToPose, "navigate_to_pose", callback_group=self._cb_nav)
             if NavigateToPose is not None
@@ -723,7 +734,7 @@ class Go2SomaVLMNode(Node):
         self._check_backend_ready()
         self.create_timer(0.25, self._cognitive_tick_cb, callback_group=self._cb_timers)  # 4 Hz cognitive fusion + HUD loop
         self.create_timer(1.0, self._publish_markers_cb, callback_group=self._cb_timers)
-        self.create_timer(1.0, self._publish_fused_map_cb, callback_group=self._cb_timers)
+        self.create_timer(2.5, self._publish_fused_map_cb, callback_group=self._cb_timers)
 
         self._worker = threading.Thread(target=self._vlm_worker_loop, daemon=True)
         self._worker.start()
@@ -921,6 +932,15 @@ class Go2SomaVLMNode(Node):
             except Exception as exc:
                 self.get_logger().error(f"[DOOR/WALL-GAP] Failed to mark open door: {exc}")
             return
+        if low == "__rank_frontiers__" and isinstance(payload_obj, dict) and payload_obj.get("candidates"):
+            with self._lock:
+                self._pending_rank_candidates = (
+                    list(payload_obj.get("candidates") or []),
+                    str(payload_obj.get("explored_summary", "")),
+                )
+            self._vlm_wake.set()
+            return
+
         if low == "__mark_closed_door__" and isinstance(payload_obj, dict) and payload_obj.get("door_xy"):
             try:
                 dxy = payload_obj["door_xy"]
@@ -937,6 +957,38 @@ class Go2SomaVLMNode(Node):
                         notes=f"nav2_explorer_{kind.lower()}",
                         dist_source="lidar_fused",
                     )
+                    # Keep BeliefStore in sync so _publish_fused_map_cb() immediately stamps a
+                    # lethal virtual wall on /go2/fused_map for physically proven glass barriers!
+                    if "glass" in kind.lower():
+                        b = self.belief_store.update_door(
+                            xy=(float(dxy[0]), float(dxy[1])),
+                            vlm_state="glass",
+                            vlm_conf=1.0,
+                            lidar_sees_gap=True,
+                            loc_conf=1.0,
+                            robot_xy=(float(axy[0]), float(axy[1])),
+                            approach_xy=(float(axy[0]), float(axy[1])),
+                        )
+                        if b.n_vlm_obs < 2 or b.p_glass <= 0.75:
+                            self.belief_store.update_door(
+                                xy=(float(dxy[0]), float(dxy[1])),
+                                vlm_state="glass",
+                                vlm_conf=1.0,
+                                lidar_sees_gap=True,
+                                loc_conf=1.0,
+                                robot_xy=(float(axy[0]), float(axy[1])),
+                                approach_xy=(float(axy[0]), float(axy[1])),
+                            )
+                    else:
+                        self.belief_store.update_door(
+                            xy=(float(dxy[0]), float(dxy[1])),
+                            vlm_state="closed",
+                            vlm_conf=0.95,
+                            lidar_sees_gap=False,
+                            loc_conf=1.0,
+                            robot_xy=(float(axy[0]), float(axy[1])),
+                            approach_xy=(float(axy[0]), float(axy[1])),
+                        )
                     self.sem_map.save()
                 self._publish_fused_map_cb()
                 self.get_logger().info(
@@ -1464,7 +1516,22 @@ class Go2SomaVLMNode(Node):
                     aruco_ids=aruco_ids,
                     user_instruction="" if is_explore_scan else instruction,
                 )
+                # Handle optional Phase 5 frontier-candidate ranking request before passive scan
+                with self._lock:
+                    rank_req = self._pending_rank_candidates
+                    self._pending_rank_candidates = None
+                if rank_req is not None and jpeg is not None:
+                    cands_req, exp_sum = rank_req
+                    choice_res = rank_frontier_candidates(self.vlm_client, jpeg, cands_req, exp_sum)
+                    choice_res["timestamp"] = round(time.time(), 3)
+                    with self._lock:
+                        self._last_frontier_choice = choice_res
+                    self.pub_scene.publish(
+                        String(data=json.dumps({"frontier_choice": choice_res, "vlm_seq": self._vlm_call_count}, separators=(",", ":")))
+                    )
+
                 self._publish_status("inferring", f"Querying {self.args.backend}:{self.args.model}...", log=(self._last_vlm_mono == 0.0 or is_user_cmd))
+                capture_mono = time.monotonic()
                 resp = self.vlm_client.query(jpeg, SOMA_SYSTEM_PROMPT, prompt, expect_json=True)
                 if not resp.ok:
                     if is_user_cmd:
@@ -1515,6 +1582,13 @@ class Go2SomaVLMNode(Node):
                 parsed["objects"] = verified_objs
 
                 now_m = time.monotonic()
+                capture_age_sec = max(0.0, now_m - capture_mono)
+                _, rx_post, ry_post, ryaw_post = self._lookup_pose()
+                capture_disp_m = math.hypot(rx_post - rx, ry_post - ry)
+                capture_dyaw_deg = math.degrees(abs(math.atan2(math.sin(ryaw_post - ryaw), math.cos(ryaw_post - ryaw))))
+                staleness_scale, is_stale_frame = compute_vlm_staleness_scale(
+                    capture_age_sec, capture_disp_m, capture_dyaw_deg
+                )
                 self.kf_gate.commit((rx, ry, ryaw), now_m)
                 with self._lock:
                     self._last_vlm_parsed = parsed
@@ -1593,11 +1667,13 @@ class Go2SomaVLMNode(Node):
                                     and abs(float(act_v[2])) < 0.08
                                     and abs(float(imu.gyro_norm_rps)) < 0.12
                                 )
+                                obj_conf = float(obj.get("confidence", parsed.get("confidence", 0.82)) or 0.82) * staleness_scale
+                                loc_conf_now = max(0.0, min(1.0, 1.0 - float(geo.u_geo)))
                                 entry = self.sem_map.upsert_landmark(
                                     label=lbl,
                                     obj_xy=(mx, my),
                                     robot_xy=(rx, ry),
-                                    confidence=float(obj.get("confidence", parsed.get("confidence", 0.82)) or 0.82),
+                                    confidence=obj_conf,
                                     state=obj_state,
                                     notes=str(obj.get("notes", "")),
                                     dist_source=dsrc,
@@ -1607,6 +1683,50 @@ class Go2SomaVLMNode(Node):
                                     door_material=str(obj.get("door_material", "")),
                                     stationary_confirm=is_stationary_shot,
                                 )
+                                if cat == "door":
+                                    # Never let an ignored close-up closed misread on an already-OPEN door
+                                    # poison BeliefStore with fake glass/closed evidence!
+                                    if not entry.get("close_up_closed_ignored"):
+                                        is_glass_vlm = (
+                                            "glass" in lbl
+                                            or bool(obj.get("glass_suspect", False))
+                                            or str(obj.get("door_material", "")).strip().lower() == "glass"
+                                        )
+                                        vlm_door_st = "glass" if is_glass_vlm else (obj_state or "closed")
+                                        bearing_cam = (0.5 - float(x_n)) * float(GO2_CAMERA_HFOV_RAD)
+                                        lidar_r_door = (
+                                            lookup_lidar_range_at_bearing(
+                                                bearing_cam, ranges, angle_min=ang_min, angle_inc=ang_inc
+                                            )
+                                            if ranges
+                                            else None
+                                        )
+                                        lidar_gap: Optional[bool] = None
+                                        if ranges:
+                                            if lidar_r_door is None or lidar_r_door > (dm + 0.65):
+                                                lidar_gap = True
+                                            elif lidar_r_door <= (dm + 0.35):
+                                                lidar_gap = False
+                                        self.belief_store.update_door(
+                                            xy=(mx, my),
+                                            vlm_state=vlm_door_st,
+                                            vlm_conf=obj_conf,
+                                            lidar_sees_gap=lidar_gap,
+                                            loc_conf=loc_conf_now,
+                                            blur_blocked=bool(imu.blur_gate_blocked),
+                                            robot_xy=(rx, ry),
+                                            approach_xy=(rx, ry),
+                                        )
+                                else:
+                                    self.belief_store.update_object(
+                                        label=lbl,
+                                        category=cat,
+                                        xy=(mx, my),
+                                        vlm_conf=obj_conf,
+                                        loc_conf=loc_conf_now,
+                                        blur_blocked=bool(imu.blur_gate_blocked),
+                                        dist_source=dsrc,
+                                    )
                             is_pending = bool(entry.get("pending_confirmation"))
                             if is_pending:
                                 pending_tags.append(
@@ -1662,13 +1782,26 @@ class Go2SomaVLMNode(Node):
                             prefer_lidar=False,
                         )
                         with self._lock:
+                            h_conf = float(hz.get("confidence", 0.8) or 0.8)
                             self.sem_map.upsert_hazard_zone(
                                 hazard_type=htype,
                                 center_xy=(mx, my),
-                                severity=float(hz.get("confidence", 0.8) or 0.8),
+                                severity=h_conf,
                                 source="vlm_detected",
                                 note=f"VLM detected at ~{dm:.1f}m",
                             )
+                            if "glass" in htype and not is_stale_frame:
+                                loc_conf_hz = max(0.0, min(1.0, 1.0 - float(geo.u_geo)))
+                                self.belief_store.update_door(
+                                    xy=(mx, my),
+                                    vlm_state="glass",
+                                    vlm_conf=h_conf * staleness_scale,
+                                    lidar_sees_gap=True,
+                                    loc_conf=loc_conf_hz,
+                                    blur_blocked=bool(imu.blur_gate_blocked),
+                                    robot_xy=(rx, ry),
+                                    approach_xy=(rx, ry),
+                                )
                         map_changed = True
 
                 if map_changed:
@@ -1715,7 +1848,12 @@ class Go2SomaVLMNode(Node):
                     "model": resp.model,
                     "room_type": room_type,
                     "pose": {"frame": frame, "x": geo.x, "y": geo.y, "yaw": geo.yaw},
+                    "loc_conf": round(max(0.0, min(1.0, 1.0 - float(dec.u_geo))), 3),
+                    "motion_conf": round(max(0.0, min(1.0, 1.0 - float(dec.u_imu))), 3),
                     "uncertainty": {"u_imu": dec.u_imu, "u_geo": dec.u_geo, "u_sem": dec.u_sem},
+                    "beliefs": self.belief_store.snapshot(),
+                    "frontier_choice": self._last_frontier_choice,
+                    "frame_stale": bool(is_stale_frame),
                     "disagreement": dec.disagreement,
                     "conflict_type": dec.conflict_type,
                     "modality_weights": {"imu": dec.modality_weights[0], "lidar": dec.modality_weights[1], "vlm": dec.modality_weights[2]},
@@ -2569,11 +2707,51 @@ class Go2SomaVLMNode(Node):
     def _publish_fused_map_cb(self) -> None:
         with self._lock:
             src = self._map_msg
-            landmarks = list(self.sem_map.landmarks)
-            hazards = list(self.sem_map.hazard_zones)
+            # Only pass open-door landmarks to fuse_lidar_vlm_occupancy_grid; solid closed doors
+            # are already mapped by LiDAR /scan, while LiDAR-invisible glass doors are stamped
+            # strictly from BeliefStore.confirmed_glass_doors (p_glass > 0.65, min_vlm_obs >= 2)!
+            landmarks = [
+                lm
+                for lm in self.sem_map.landmarks
+                if str(lm.get("category") or classify_object_category(str(lm.get("label", "")))).lower() != "door"
+                or str(lm.get("state", "")).strip().lower() == "open"
+            ]
+            # Keep transient imu_felt tilt/slip blips in semantic_map/markers only so a single
+            # doorway-threshold step never paints a permanent lethal plug inside an open doorway!
+            hazards = [
+                hz for hz in self.sem_map.hazard_zones
+                if str(hz.get("source", "")).strip().lower() != "imu_felt"
+            ]
             pathways = list(self.sem_map.pathways)
+            belief_v_walls = [
+                {
+                    "active": True,
+                    "center_xy": list(b.xy),
+                    "normal_yaw": (
+                        math.atan2(b.xy[1] - b.approach_xy[1], b.xy[0] - b.approach_xy[0])
+                        if b.approach_xy is not None
+                        else 0.0
+                    ),
+                    "width_m": 2.00,
+                }
+                for b in self.belief_store.confirmed_glass_doors(p_glass_thresh=0.65, min_vlm_obs=2)
+            ]
+            traversed_snapshot = list(self._traversed_poses_xy)
         if src is None or src.info.width == 0 or src.info.height == 0:
             return
+        try:
+            p_frame_t, r_xt, r_yt, _ = self._lookup_pose()
+            if p_frame_t == "map":
+                with self._lock:
+                    if not self._traversed_poses_xy or math.hypot(
+                        r_xt - self._traversed_poses_xy[-1][0], r_yt - self._traversed_poses_xy[-1][1]
+                    ) >= 0.40:
+                        self._traversed_poses_xy.append((round(r_xt, 2), round(r_yt, 2)))
+                        if len(self._traversed_poses_xy) > 600:
+                            self._traversed_poses_xy = self._traversed_poses_xy[-600:]
+                        traversed_snapshot = list(self._traversed_poses_xy)
+        except Exception:
+            pass
         fused_data, _ = fuse_lidar_vlm_occupancy_grid(
             src.data,
             int(src.info.width),
@@ -2583,28 +2761,27 @@ class Go2SomaVLMNode(Node):
             landmarks,
             hazards,
             pathways=pathways,
+            virtual_walls=belief_v_walls,
+            paint_furniture=False,
+            traversed_xy=traversed_snapshot,
         )
-        # Keep Go2's own live 0.32 m center footprint free (0) so a nearby VLM table/chair stamp
-        # can never lock SmacPlanner2D in "Starting point in lethal space!"
+        # Keep Go2's live physical footprint free on /go2/fused_map: clear <= 0.22 m inner belly
+        # unconditionally (removes stray < min_laser_range raw speckles), and clear VLM-only stamps
+        # out to 0.32 m while preserving real raw SLAM walls beside Go2's shoulders.
         try:
             p_frame, r_x, r_y, _ = self._lookup_pose()
             if p_frame == "map":
-                w_m = int(src.info.width)
-                h_m = int(src.info.height)
-                res_m = float(src.info.resolution)
-                ox_m = float(src.info.origin.position.x)
-                oy_m = float(src.info.origin.position.y)
-                rc = int(math.floor((r_x - ox_m) / res_m))
-                rr = int(math.floor((r_y - oy_m) / res_m))
-                rad_c = max(1, int(math.ceil(0.32 / res_m)))
-                for yy in range(max(0, rr - rad_c), min(h_m, rr + rad_c + 1)):
-                    row_off = yy * w_m
-                    for xx in range(max(0, rc - rad_c), min(w_m, rc + rad_c + 1)):
-                        if (xx - rc) ** 2 + (yy - rr) ** 2 <= rad_c * rad_c:
-                            idx = row_off + xx
-                            # Preserve solid raw SLAM walls (src.data == 100), clear VLM-stamped cells under Go2
-                            if int(src.data[idx]) < 80 and int(fused_data[idx]) >= 50:
-                                fused_data[idx] = 0
+                clear_robot_footprint_on_fused_grid(
+                    fused_data,
+                    src.data,
+                    int(src.info.width),
+                    int(src.info.height),
+                    float(src.info.resolution),
+                    (float(src.info.origin.position.x), float(src.info.origin.position.y)),
+                    (float(r_x), float(r_y)),
+                    inner_radius_m=0.22,
+                    outer_radius_m=0.32,
+                )
         except Exception:
             pass
         out = OccupancyGrid()
@@ -2650,6 +2827,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--stations-yaml", default="maps/stations.yaml", help="Captured ArUco stations YAML")
     p.add_argument("--cogfuse-ckpt", default="", help="Optional trained CogFuseWorldModel .pt checkpoint")
     p.add_argument("--policy-ckpt", default="", help="Optional trained OversightPolicyNet .pt checkpoint")
+    p.add_argument("--cmd-vel-topic", default="", help="Velocity output topic (default: /cmd_vel_nav in map mode, /cmd_vel otherwise)")
     p.add_argument("--device", default="cuda" if __import__("torch").cuda.is_available() else "cpu")
     return p.parse_args()
 

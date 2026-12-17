@@ -106,6 +106,19 @@ def filter_robot_self_points(
     return pts_base[~in_body]
 
 
+def should_gate_scan_for_slam(
+    roll_rad: float,
+    pitch_rad: float,
+    *,
+    max_tilt_deg: float = 10.0,
+) -> bool:
+    """Return True when body roll/pitch is too large for planar 2D /scan projection (prevents tilted floor ghosts)."""
+    return (
+        abs(math.degrees(float(roll_rad))) > float(max_tilt_deg)
+        or abs(math.degrees(float(pitch_rad))) > float(max_tilt_deg)
+    )
+
+
 def extract_wall_points_odom(
     pts_odom: np.ndarray,
     robot_z: float,
@@ -570,6 +583,25 @@ def _read_exact(stream, n: int) -> Optional[bytes]:
     return bytes(buf)
 
 
+def apply_go2_stiction_floor(
+    vx: float,
+    vy: float,
+    vyaw: float,
+    *,
+    min_inplace_vyaw: float = 0.48,
+    active_vyaw_thresh: float = 0.08,
+) -> Tuple[float, float, float]:
+    """Boost small pure in-place rotation commands above Unitree Go2's carpet stiction deadband.
+
+    Leaves zero stops, tiny noise (< active_vyaw_thresh), and forward/curved driving untouched.
+    """
+    if abs(float(vx)) < 0.03 and abs(float(vy)) < 0.03:
+        av = abs(float(vyaw))
+        if float(active_vyaw_thresh) <= av < float(min_inplace_vyaw):
+            vyaw = math.copysign(float(min_inplace_vyaw), float(vyaw))
+    return float(vx), float(vy), float(vyaw)
+
+
 class MotionSafetyGuard:
     """Proprioceptive rear-contact/stall guard and forward glass-bump stall detector.
 
@@ -705,7 +737,10 @@ class MotionSafetyGuard:
                     self._fwd_stall_since = now
                 elapsed_fwd = now - self._fwd_stall_since
                 stall_reason = ""
-                if lidar_clear and elapsed_fwd >= self.fwd_stall_sec:
+                if lidar_clear and (
+                    elapsed_fwd >= self.fwd_stall_sec
+                    or ((fwd_imu_hit or fwd_force_hit) and elapsed_fwd >= 0.45)
+                ):
                     stall_reason = "glass_bump_stall"
                 elif (not lidar_clear) and (
                     elapsed_fwd >= 1.00 or ((fwd_imu_hit or fwd_force_hit) and elapsed_fwd >= 0.35)
@@ -1095,15 +1130,22 @@ class Go2RVizBridgeNode(Node):
         with self._lock:
             robot_odom = self._latest_odom
 
+        # Skip skewed 2D /scan updates during severe body tilt (>10 deg) so tilted floor/ceiling
+        # points never corrupt slam_toolbox with ghost walls (keepalive still guards TF silence).
+        if should_gate_scan_for_slam(float(robot_odom[3]), float(robot_odom[4])):
+            self._recent_wall_clouds.clear()
+            return
+
         scan_stamp = self._get_sync_tf_stamp()
 
         # Filter floor & ceiling relative to Go2's odom Z so vertical odometry drift never empties /scan.
-        # Flush multi-frame accumulation on ANY rotation (>0.8 deg) or translation (>5 cm) so turns & starts never smear walls!
+        # Flush multi-frame accumulation on fast yaw turns (>0.85 deg/frame) or jumps (>12 cm/frame);
+        # keep 4-frame helical accumulation during normal straight walking (wall_odom is already deskewed in odom frame!).
         cur_x, cur_y, cur_yaw = float(robot_odom[0]), float(robot_odom[1]), float(robot_odom[5])
         if self._last_scan_yaw is not None and self._last_scan_xy is not None:
             dyaw = abs(math.atan2(math.sin(cur_yaw - self._last_scan_yaw), math.cos(cur_yaw - self._last_scan_yaw)))
             ddist = math.hypot(cur_x - self._last_scan_xy[0], cur_y - self._last_scan_xy[1])
-            if dyaw > 0.014 or ddist > 0.05:
+            if dyaw > 0.015 or ddist > 0.12:
                 self._recent_wall_clouds.clear()
         self._last_scan_yaw = cur_yaw
         self._last_scan_xy = (cur_x, cur_y)
@@ -1357,6 +1399,7 @@ class Go2RVizBridgeNode(Node):
             m.data = json.dumps(fwd_ev)
             self.pub_forward_stall.publish(m)
             self.get_logger().warning(f"[SAFETY/GLASS-BUMP] Forward stall vs clear LiDAR: {fwd_ev}")
+        vx, vy, vyaw = apply_go2_stiction_floor(vx, vy, vyaw)
         self._send_motion_cmd(vx, vy, vyaw)
         if (abs(vx) > 0.01 or abs(vy) > 0.01 or abs(vyaw) > 0.01) and (now_m - self._last_cmd_log_mono) >= 1.0:
             self._last_cmd_log_mono = now_m
@@ -2075,7 +2118,7 @@ class Go2RVizBridgeNode(Node):
             0.0, 0.0, 0.09, 0.0, 0.0, 0.0,
             0.0, 0.0, 0.0, 0.02, 0.0, 0.0,
             0.0, 0.0, 0.0, 0.0, 0.02, 0.0,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.04,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.005,
         ]
         odom.twist.twist.linear.x = float(vx_b)
         odom.twist.twist.linear.y = float(vy_b)

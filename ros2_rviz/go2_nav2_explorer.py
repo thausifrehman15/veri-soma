@@ -52,7 +52,15 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "ros2_rviz") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "ros2_rviz"))
 
-from ros2_rviz.go2_vlm_explorer import (
+from vlm.belief_state import DoorBelief
+from vlm.topology_belief_graph import (
+    PLATEAU_DEFERRAL_MAX_SEC,
+    PORTAL_BLOCKED,
+    PORTAL_OPEN,
+    PORTAL_UNCERTAIN,
+    TopologicalBeliefGraph,
+)
+from vlm.exploration_core import (
     DeferredDoorQueue,
     DoorVerifyController,
     FrontierBlacklist,
@@ -62,18 +70,34 @@ from ros2_rviz.go2_vlm_explorer import (
     compute_scan_to_map_consistency,
     extract_vlm_guidance,
     find_best_frontier_bearing,
+    find_candidate_frontiers,
     find_unvisited_lidar_doorways,
     should_close_loop_return,
 )
+from vlm.sensor_context import CrossModalDisagreementEngine
 
 # ---------------------------------------------------------------------------
 # Pure-Python constants & helpers (unit-testable without ROS 2)
 # ---------------------------------------------------------------------------
-FRONTIER_ARRIVE_DIST_M = 0.90
+FRONTIER_ARRIVE_DIST_M = 0.60
 FRONTIER_GOAL_TIMEOUT_SEC = 22.0
+FRONTIER_NO_PROGRESS_SEC = 11.0
+FRONTIER_NO_PROGRESS_MIN_M = 0.35
 FRONTIER_MAPPED_CHECK_RADIUS_M = 0.85
-FRONTIER_PULLBACK_M = 0.55
-FRONTIER_FREE_CLEARANCE_M = 0.25
+FRONTIER_PULLBACK_M = 0.35
+FRONTIER_FREE_CLEARANCE_M = 0.22
+COVERAGE_PLATEAU_WINDOW_SEC = 75.0
+COVERAGE_PLATEAU_WARMUP_SEC = 90.0
+COVERAGE_PLATEAU_MIN_GAIN_M2 = 2.5
+RECENT_ARRIVED_TTL_SEC = 120.0
+RECENT_ARRIVED_RADIUS_M = 1.50
+EXPLORER_VISIT_COST_K = 0.85
+VLM_CHOOSER_WAIT_MAX_SEC = 2.0
+VLM_CHOOSER_COOLDOWN_SEC = 10.0
+HOME_ARRIVE_TOL_M = 1.60
+READINESS_TIMEOUT_SEC = 45.0
+MAX_RETURN_HOME_ABORTS = 8
+RETURN_HOME_RECOVERY_ABORT_COUNT = 4
 STUCK_ABORT_SAME_SPOT_M = 0.45
 STUCK_ABORT_TRIGGER_COUNT = 2
 FRONTIER_ABORTS_TO_DOORS = 4
@@ -83,13 +107,13 @@ VLM_DWELL_FRAME_TIMEOUT_SEC = 6.0
 VLM_DWELL_MAX_TOTAL_SEC = 6.5
 DOOR_POS_DEDUP_M = 1.80
 MAX_PENDING_WALL_BREAK_DOORS = 4
-DOOR_STAGING_DIST_M = 0.95
+DOOR_STAGING_DIST_M = 1.35
 DOOR_STAGING_TOL_M = 1.05
 DOOR_THROUGH_DIST_M = 1.50
 DOOR_ENTER_ARRIVE_TOL_M = 0.65
 DOOR_MAX_RETRIES = 2
 DOOR_MAX_TILT_ABORTS = 2
-DOOR_STAGING_TIMEOUT_SEC = 14.0
+DOOR_STAGING_TIMEOUT_SEC = 25.0
 NO_FRONTIER_TRANSITION_SEC = 8.0
 IMU_TILT_LIMIT_DEG = 15.0
 OVERHEAD_BACKUP_SEC = 0.65
@@ -232,6 +256,79 @@ def pull_goal_into_free_space(
     return best_pt if best_pt is not None else (gx, gy)
 
 
+def detect_doorway_frontier_through_pose(
+    grid_data: Optional[Sequence[int]],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    raw_frontier_xy: Tuple[float, float],
+    robot_xy: Tuple[float, float],
+    *,
+    push_through_m: float = 0.90,
+) -> Optional[Tuple[float, float]]:
+    """Detect if a frontier lies inside/at a narrow open doorway (0.60..1.50 m between jambs)
+    and return a goal projected +push_through_m THROUGH the doorway into the next wing.
+
+    Prevents pullback from trapping Go2 1.2 m *before* a connecting loop doorway!
+    Returns None if the frontier is not a doorway bottleneck or forward cells are blocked.
+    """
+    if grid_data is None or width < 6 or height < 6 or resolution <= 0.0 or len(grid_data) < width * height:
+        return None
+    fx, fy = float(raw_frontier_xy[0]), float(raw_frontier_xy[1])
+    rx, ry = float(robot_xy[0]), float(robot_xy[1])
+    dx, dy = fx - rx, fy - ry
+    dist = math.hypot(dx, dy)
+    if dist < 0.40:
+        return None
+    ux, uy = dx / dist, dy / dist
+    px, py = -uy, ux
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+
+    def _cell_val(wx: float, wy: float) -> int:
+        cc = int(math.floor((wx - ox) / resolution))
+        rr = int(math.floor((wy - oy) / resolution))
+        if 0 <= cc < width and 0 <= rr < height:
+            return int(grid_data[rr * width + cc])
+        return -1
+
+    found_jambs = False
+    for s_off in (0.0, -0.10, 0.10, -0.20, 0.20, -0.30, 0.30):
+        bx, by = fx + s_off * ux, fy + s_off * uy
+        left_wall: Optional[float] = None
+        right_wall: Optional[float] = None
+        for d_lat in (0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95):
+            if left_wall is None and _cell_val(bx + d_lat * px, by + d_lat * py) >= 65:
+                left_wall = d_lat
+            if right_wall is None and _cell_val(bx - d_lat * px, by - d_lat * py) >= 65:
+                right_wall = d_lat
+        if left_wall is not None and right_wall is not None:
+            gap_w = left_wall + right_wall
+            if 0.60 <= gap_w <= 1.50:
+                found_jambs = True
+                lat_shift = 0.5 * (left_wall - right_wall)
+                fx += lat_shift * px
+                fy += lat_shift * py
+                break
+
+    if not found_jambs:
+        return None
+
+    best_through: Optional[Tuple[float, float]] = None
+    step_d = max(0.10, resolution * 2.0)
+    s = step_d
+    while s <= push_through_m + 1e-6:
+        tx, ty = fx + s * ux, fy + s * uy
+        v = _cell_val(tx, ty)
+        if v >= 65:
+            break
+        if _cell_val(tx + 0.18 * px, ty + 0.18 * py) >= 65 or _cell_val(tx - 0.18 * px, ty - 0.18 * py) >= 65:
+            break
+        best_through = (round(tx, 3), round(ty, 3))
+        s += step_d
+    return best_through
+
+
 def is_goal_still_unmapped_frontier(
     grid_data: Optional[Sequence[int]],
     width: int,
@@ -329,6 +426,170 @@ def find_far_lidar_unknown_bearing(
     return wrap_pi(float(robot_yaw) + local_ang)
 
 
+def compute_map_coverage_stats(
+    grid_data: Optional[Sequence[int]],
+    width: int,
+    height: int,
+    resolution: float,
+) -> Dict[str, Any]:
+    """Compute known free area (m^2), occupied area (m^2), and remaining unmapped frontier cells."""
+    if grid_data is None or width < 3 or height < 3 or resolution <= 0.0 or len(grid_data) < width * height:
+        return {"known_free_m2": 0.0, "known_occ_m2": 0.0, "frontier_cells": 0}
+    grid = np.asarray(grid_data[: width * height], dtype=np.int16).reshape((height, width))
+    free = grid == 0
+    unknown = grid == -1
+    occ = grid >= 50
+    cell_area = float(resolution) * float(resolution)
+    adj_unk = np.zeros_like(free)
+    adj_unk[1:, :] |= unknown[:-1, :]
+    adj_unk[:-1, :] |= unknown[1:, :]
+    adj_unk[:, 1:] |= unknown[:, :-1]
+    adj_unk[:, :-1] |= unknown[:, 1:]
+    frontier_cells = int(np.count_nonzero(free & adj_unk))
+    return {
+        "known_free_m2": round(float(np.count_nonzero(free)) * cell_area, 2),
+        "known_occ_m2": round(float(np.count_nonzero(occ)) * cell_area, 2),
+        "frontier_cells": frontier_cells,
+    }
+
+
+def is_pose_inside_map_bounds(
+    pose_xy: Tuple[float, float],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    margin_m: float = -0.45,
+) -> bool:
+    """Return True if pose_xy lies inside (or within front-LiDAR edge tolerance of) OccupancyGrid bounds."""
+    if width < 4 or height < 4 or resolution <= 0.0:
+        return False
+    rx, ry = float(pose_xy[0]), float(pose_xy[1])
+    ox, oy = float(origin_xy[0]), float(origin_xy[1])
+    max_x = ox + width * resolution
+    max_y = oy + height * resolution
+    return (ox + margin_m) <= rx <= (max_x - margin_m) and (oy + margin_m) <= ry <= (max_y - margin_m)
+
+
+def _point_to_segment_dist(
+    p: Tuple[float, float],
+    a: Tuple[float, float],
+    b: Tuple[float, float],
+) -> Tuple[float, float]:
+    """Return (distance_m, t_along_segment in [0, 1]) from point p to segment a->b."""
+    ax, ay = float(a[0]), float(a[1])
+    bx, by = float(b[0]), float(b[1])
+    px, py = float(p[0]), float(p[1])
+    dx, dy = bx - ax, by - ay
+    seg_sq = dx * dx + dy * dy
+    if seg_sq < 1e-6:
+        return math.hypot(px - ax, py - ay), 0.0
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg_sq))
+    cx, cy = ax + t * dx, ay + t * dy
+    return math.hypot(px - cx, py - cy), t
+
+
+def _ray_crosses_glass_door(
+    b: DoorBelief,
+    robot_xy: Tuple[float, float],
+    goal_xy: Tuple[float, float],
+    *,
+    seg_tol_m: float = 1.25,
+    goal_tol_m: float = 1.60,
+) -> bool:
+    """Return True if driving robot_xy -> goal_xy crosses into or behind a closed/glass door."""
+    d_seg, t_seg = _point_to_segment_dist(b.xy, robot_xy, goal_xy)
+    d_goal = math.hypot(b.xy[0] - float(goal_xy[0]), b.xy[1] - float(goal_xy[1]))
+    if b.approach_xy is not None:
+        nx = float(b.xy[0]) - float(b.approach_xy[0])
+        ny = float(b.xy[1]) - float(b.approach_xy[1])
+        nn = math.hypot(nx, ny)
+        if nn > 1e-3:
+            ux, uy = nx / nn, ny / nn
+            # Positive along_n means goal lies on the far (glass-blocked) side of the door plane.
+            along_n = (float(goal_xy[0]) - float(b.xy[0])) * ux + (float(goal_xy[1]) - float(b.xy[1])) * uy
+            if d_seg <= seg_tol_m and 0.05 <= t_seg <= 1.0 and along_n > 0.10:
+                return True
+            if d_goal <= goal_tol_m and along_n >= -0.35:
+                return True
+            return False
+    return (d_seg <= seg_tol_m and 0.05 <= t_seg <= 1.0) or d_goal <= goal_tol_m
+
+
+def is_frontier_blocked_by_beliefs(
+    cand: Dict[str, Any],
+    robot_xy: Tuple[float, float],
+    door_beliefs: Dict[str, DoorBelief],
+    loc_conf: float,
+    disagreement_engine: CrossModalDisagreementEngine,
+    *,
+    known_closed_xys: Optional[Sequence[Tuple[float, float]]] = None,
+) -> bool:
+    """Return True if a frontier is blocked by a confirmed glass/closed door belief or physical bump."""
+    fxy = (float(cand["xy"][0]), float(cand["xy"][1]))
+    for b in door_beliefs.values():
+        is_confirmed_glass = b.p_glass >= 0.65 and int(b.n_vlm_obs) >= 2
+        is_confirmed_closed = b.p_open <= 0.30 and int(b.n_vlm_obs) >= 2
+        if not (is_confirmed_glass or is_confirmed_closed):
+            dec = disagreement_engine.evaluate_door_belief(b, loc_conf)
+            if dec.action not in ("TREAT_AS_WALL", "SKIP"):
+                continue
+        if _ray_crosses_glass_door(b, robot_xy, fxy, seg_tol_m=1.25, goal_tol_m=1.60):
+            return True
+    for cxy in known_closed_xys or ():
+        if math.hypot(float(cxy[0]) - fxy[0], float(cxy[1]) - fxy[1]) <= 1.40:
+            return True
+    return False
+
+
+def score_frontier_with_beliefs(
+    cand: Dict[str, Any],
+    robot_xy: Tuple[float, float],
+    door_beliefs: Dict[str, DoorBelief],
+    loc_conf: float,
+    disagreement_engine: CrossModalDisagreementEngine,
+    *,
+    w_geo: float = 0.65,
+    w_belief: float = 0.25,
+    w_info: float = 0.10,
+    vlm_choice: Optional[Dict[str, Any]] = None,
+) -> float:
+    """Combine geometric score, door-belief modifier, optional VLM-as-Chooser preference, and info gain.
+
+    Security invariant: VLM preference is NEVER applied to a frontier blocked by a TREAT_AS_WALL/SKIP door.
+    """
+    geo_s = float(cand.get("geometric_score", 0.5))
+    info_s = max(0.0, min(1.0, float(cand.get("info_gain", 0.0))))
+    fxy = (float(cand["xy"][0]), float(cand["xy"][1]))
+
+    belief_s = 0.5  # neutral when no door belief affects this frontier
+    blocked_by_belief = False
+    for b in door_beliefs.values():
+        d_seg, t_seg = _point_to_segment_dist(b.xy, robot_xy, fxy)
+        d_goal = math.hypot(b.xy[0] - fxy[0], b.xy[1] - fxy[1])
+        if (d_seg <= 1.25 and 0.05 <= t_seg <= 1.0) or d_goal <= 1.60:
+            dec = disagreement_engine.evaluate_door_belief(b, loc_conf)
+            if dec.action in ("TREAT_AS_WALL", "SKIP"):
+                belief_s = min(belief_s, -1.0)
+                blocked_by_belief = True
+            elif dec.action == "ENTER":
+                belief_s = max(belief_s, 1.0)
+            elif dec.action == "GET_ANOTHER_VIEW":
+                belief_s = max(belief_s, 0.75)
+
+    if isinstance(vlm_choice, dict) and vlm_choice.get("ok") and not blocked_by_belief:
+        vlm_pref = 0.0
+        try:
+            if int(vlm_choice.get("choice", 0)) == int(cand.get("id", -1)):
+                vlm_pref = max(0.0, min(1.0, float(vlm_choice.get("confidence", 0.0)))) * max(0.0, min(1.0, float(loc_conf)))
+        except (TypeError, ValueError):
+            vlm_pref = 0.0
+        # Phase 5 formula: 0.60*geo + 0.30*vlm_pref (+ belief nudge) + 0.10*info_gain
+        return 0.60 * geo_s + 0.30 * (vlm_pref + 0.25 * (belief_s - 0.5)) + 0.10 * info_s
+
+    return float(w_geo) * geo_s + float(w_belief) * belief_s + float(w_info) * info_s
+
+
 class Nav2ExplorerCore:
     """Pure-Python 3-state Nav2 autonomous explorer state machine (100% unit-testable).
 
@@ -347,12 +608,75 @@ class Nav2ExplorerCore:
         no_frontier_sec_threshold: float = NO_FRONTIER_TRANSITION_SEC,
         imu_tilt_limit_deg: float = IMU_TILT_LIMIT_DEG,
         frontier_arrive_dist_m: float = FRONTIER_ARRIVE_DIST_M,
+        mode: str = "belief",
+        enable_periodic_vlm_dwell: bool = False,
+        glass_cancel_trigger_p: float = 0.65,
+        glass_cancel_clear_p: float = 0.40,
+        glass_cancel_min_vlm_obs: int = 2,
+        glass_cancel_cooldown_sec: float = 3.0,
+        readiness_timeout_sec: float = READINESS_TIMEOUT_SEC,
+        home_arrive_tol_m: float = HOME_ARRIVE_TOL_M,
+        max_return_home_aborts: int = MAX_RETURN_HOME_ABORTS,
+        plateau_window_sec: float = COVERAGE_PLATEAU_WINDOW_SEC,
+        plateau_min_gain_m2: float = COVERAGE_PLATEAU_MIN_GAIN_M2,
+        enable_coverage_plateau: bool = True,
+        enable_topo_graph: bool = False,
+        loop_close_dwell_sec: float = 0.0,
     ) -> None:
         self.max_duration_sec = float(max_duration_sec)  # <= 0 means UNLIMITED
         self.min_battery_soc = float(min_battery_soc)
         self.no_frontier_sec_threshold = float(no_frontier_sec_threshold)
         self.imu_tilt_limit_deg = float(imu_tilt_limit_deg)
         self.frontier_arrive_dist_m = float(frontier_arrive_dist_m)
+        self.mode: str = str(mode or "belief").strip().lower()
+        self.enable_periodic_vlm_dwell: bool = bool(enable_periodic_vlm_dwell)
+        self.glass_cancel_trigger_p: float = float(glass_cancel_trigger_p)
+        self.glass_cancel_clear_p: float = float(glass_cancel_clear_p)
+        self.glass_cancel_min_vlm_obs: int = int(glass_cancel_min_vlm_obs)
+        self.glass_cancel_cooldown_sec: float = float(glass_cancel_cooldown_sec)
+        self.readiness_timeout_sec: float = float(readiness_timeout_sec)
+        self.home_arrive_tol_m: float = float(home_arrive_tol_m)
+        self.max_return_home_aborts: int = int(max_return_home_aborts)
+        self.plateau_window_sec: float = float(plateau_window_sec)
+        self.plateau_min_gain_m2: float = float(plateau_min_gain_m2)
+        self.enable_coverage_plateau: bool = bool(enable_coverage_plateau)
+        self.enable_topo_graph: bool = bool(enable_topo_graph)
+        self.loop_close_dwell_sec: float = max(0.0, float(loop_close_dwell_sec))
+        self.start_yaw: Optional[float] = None
+        self._loop_close_align_started_mono: Optional[float] = None
+        self._loop_close_dwell_since_mono: Optional[float] = None
+        self.topo_graph: TopologicalBeliefGraph = TopologicalBeliefGraph()
+        self._return_hop_node_id: Optional[str] = None
+        self._return_hop_aborts: int = 0
+        self._return_hop_retry_clear: bool = False
+        self._return_skipped_nodes: set = set()
+        self._plateau_defer_since: Optional[float] = None
+        self._blacklist_refresh_count: int = 0
+
+        self._ready: bool = False
+        self._readiness_wait_start_mono: Optional[float] = None
+        self.completed_cleanly: bool = False
+        self.final_dist_to_home_m: Optional[float] = None
+        self._return_home_aborts: int = 0
+        self._return_home_recovery_tried: bool = False
+        self._return_home_offset_xy: Optional[Tuple[float, float]] = None
+        self.last_coverage: Dict[str, Any] = {"known_free_m2": 0.0, "known_occ_m2": 0.0, "frontier_cells": 0}
+        self._coverage_history: List[Tuple[float, float]] = []
+        self._arrived_frontiers: List[Tuple[float, float, float]] = []
+        self._last_progress_mono: float = 0.0
+        self._last_progress_xy: Optional[Tuple[float, float]] = None
+        self._vlm_frontier_choice: Optional[Dict[str, Any]] = None
+        self._vlm_chooser_wait_since: Optional[float] = None
+        self._vlm_chooser_last_req_mono: float = -1e9
+        self._vlm_chooser_cands: List[Dict[str, Any]] = []
+
+        self.door_beliefs: Dict[str, DoorBelief] = {}
+        self.loc_conf: float = 1.0
+        self.disagreement_engine = CrossModalDisagreementEngine()
+        self._glass_cancel_latched_doors: set = set()
+        self._last_glass_cancel_mono: float = -1e9
+        self._door_relocalize_since_mono: Optional[float] = None
+        self._door_relocalize_id: Optional[int] = None
 
         self.state: str = "EXPLORE_FRONTIER"
         self.door_substate: str = ""
@@ -365,6 +689,7 @@ class Nav2ExplorerCore:
         self.active_goal_yaw: float = 0.0
         self.active_goal_kind: str = ""  # "frontier" | "door_staging" | "door_through" | "return_home"
         self.active_goal_sent_mono: float = 0.0
+        self._goal_dispatch_pose_xy: Optional[Tuple[float, float]] = None
         self.nav_busy: bool = False
 
         self._last_pose_xy: Optional[Tuple[float, float]] = None
@@ -389,6 +714,7 @@ class Nav2ExplorerCore:
         self.active_door_staging: Optional[Tuple[float, float, float]] = None
         self.active_door_through: Optional[Tuple[float, float, float]] = None
         self.active_door_staging_since: float = 0.0
+        self._door_view_shift_done: bool = False
         self.return_reason: str = ""
         self.known_open_ids: Optional[set] = None
         self.known_closed_xys: List[Tuple[float, float]] = []
@@ -442,6 +768,18 @@ class Nav2ExplorerCore:
             if math.hypot(dx - ex, dy - ey) <= DOOR_POS_DEDUP_M:
                 return None
 
+        # Never queue a door/gap on top of a confirmed glass/closed door belief or physically bumped glass wall
+        if self.mode != "baseline":
+            for b in self.door_beliefs.values():
+                if (
+                    (b.p_glass >= self.glass_cancel_trigger_p and int(b.n_vlm_obs) >= self.glass_cancel_min_vlm_obs)
+                    or (b.p_open <= 0.30 and int(b.n_vlm_obs) >= 2)
+                ) and math.hypot(dx - b.xy[0], dy - b.xy[1]) <= 1.80:
+                    return None
+            for cx, cy in self.known_closed_xys:
+                if math.hypot(dx - float(cx), dy - float(cy)) <= 1.60:
+                    return None
+
         # Filter and cap noisy map_wall_break candidates so chair-leg gaps don't flood the queue
         if str(source) == "map_wall_break":
             w_m = float(gap_width_m)
@@ -473,6 +811,111 @@ class Nav2ExplorerCore:
         rec["source"] = str(source)
         rec["missing_map_ratio"] = float(missing_map_ratio)
         return int(rec.get("queue_id", 0))
+
+    def ingest_vlm_beliefs(self, scene_dict: Dict[str, Any]) -> None:
+        """Ingest persistent DoorBeliefs and localization confidence from /go2/vlm/scene."""
+        if not isinstance(scene_dict, dict):
+            return
+        if "loc_conf" in scene_dict:
+            try:
+                self.loc_conf = max(0.0, min(1.0, float(scene_dict["loc_conf"])))
+            except (TypeError, ValueError):
+                pass
+        beliefs_raw = scene_dict.get("beliefs")
+        if isinstance(beliefs_raw, dict):
+            for d in beliefs_raw.get("doors") or []:
+                if isinstance(d, dict) and d.get("door_id"):
+                    b = DoorBelief.from_dict(d)
+                    self.door_beliefs[b.door_id] = b
+                    # Hysteresis clear: unlatch only when p_glass drops below clear threshold
+                    if b.door_id in self._glass_cancel_latched_doors and b.p_glass <= self.glass_cancel_clear_p:
+                        self._glass_cancel_latched_doors.discard(b.door_id)
+                    if b.p_glass >= self.glass_cancel_trigger_p and int(b.n_vlm_obs) >= self.glass_cancel_min_vlm_obs:
+                        self._purge_queued_doors_near(
+                            b.xy,
+                            1.80,
+                            "belief_glass_wall",
+                            preserve_open_below_p_glass=(None if b.p_glass >= 0.85 else True),
+                        )
+        f_choice = scene_dict.get("frontier_choice")
+        if isinstance(f_choice, dict) and f_choice.get("ok"):
+            self._vlm_frontier_choice = dict(f_choice)
+
+    def _purge_queued_doors_near(
+        self,
+        xy: Tuple[float, float],
+        radius_m: float,
+        reason: str,
+        *,
+        preserve_open_below_p_glass: Optional[bool] = None,
+    ) -> int:
+        """Immediately fail any queued/active door entry within radius_m of a confirmed glass/closed barrier."""
+        px, py = float(xy[0]), float(xy[1])
+        purged = 0
+        for e in list(getattr(self.door_queue, "_entries", [])):
+            if e.get("status") not in ("queued", "active"):
+                continue
+            if preserve_open_below_p_glass and e.get("door_id") in self.known_open_ids:
+                continue
+            dxy = e.get("door_xy")
+            if dxy is None or len(dxy) < 2:
+                continue
+            if math.hypot(float(dxy[0]) - px, float(dxy[1]) - py) <= float(radius_m):
+                qid = int(e["queue_id"])
+                self.door_queue.mark_failed(qid, str(reason))
+                if self.active_door is not None and int(self.active_door.get("queue_id", -1)) == qid:
+                    self.active_door = None
+                    self.active_door_staging = None
+                    self.active_door_through = None
+                    self.active_door_staging_since = 0.0
+                    self.door_substate = ""
+                    self.door_verifier.reset()
+                purged += 1
+        return purged
+
+    def _record_confirmed_glass_barrier(
+        self,
+        wall_xy: Tuple[float, float],
+        approach_xy: Tuple[float, float],
+        now_mono: float,
+        reason: str = "physical_glass_bump",
+    ) -> DoorBelief:
+        """Persist a physically proven glass barrier in door_beliefs, known_closed_xys, door_queue, and topo_graph."""
+        wx, wy = round(float(wall_xy[0]), 3), round(float(wall_xy[1]), 3)
+        ax, ay = round(float(approach_xy[0]), 3), round(float(approach_xy[1]), 3)
+        b = self._find_door_belief_near((wx, wy), radius_m=1.60)
+        if b is None:
+            did = f"glass_bump_{len(self.door_beliefs) + 1}"
+            b = DoorBelief(door_id=did, xy=(wx, wy), approach_xy=(ax, ay))
+            self.door_beliefs[did] = b
+        else:
+            b.approach_xy = (ax, ay)
+        for _ in range(2):
+            b.update(
+                vlm_state="glass",
+                vlm_conf=1.0,
+                lidar_sees_gap=True,
+                loc_conf=1.0,
+                robot_xy=(ax, ay),
+            )
+        if all(math.hypot(wx - float(cx), wy - float(cy)) >= 0.50 for cx, cy in self.known_closed_xys):
+            self.known_closed_xys.append((wx, wy))
+        self._purge_queued_doors_near((wx, wy), 2.20, reason)
+        self.blacklist.record_failure((wx, wy), float(now_mono))
+        if self.mode != "baseline":
+            self.topo_graph.sync_door_beliefs(self.door_beliefs, (ax, ay), float(now_mono))
+        return b
+
+    def _find_door_belief_near(self, xy: Tuple[float, float], radius_m: float = 1.60) -> Optional[DoorBelief]:
+        px, py = float(xy[0]), float(xy[1])
+        best: Optional[DoorBelief] = None
+        best_d = float(radius_m)
+        for b in self.door_beliefs.values():
+            d = math.hypot(px - b.xy[0], py - b.xy[1])
+            if d <= best_d:
+                best_d = d
+                best = b
+        return best
 
     def ingest_vlm_scene_doors(
         self,
@@ -527,7 +970,14 @@ class Nav2ExplorerCore:
         elapsed = (float(now_mono) - self.start_mono) if self.start_mono is not None else 0.0
         return {
             "state": self.state,
+            "mode": self.mode,
             "return_reason": self.return_reason,
+            "completed_cleanly": bool(self.completed_cleanly),
+            "final_dist_to_home_m": self.final_dist_to_home_m,
+            "return_home_aborts": int(self._return_home_aborts),
+            "known_free_m2": float(self.last_coverage.get("known_free_m2", 0.0)),
+            "known_occ_m2": float(self.last_coverage.get("known_occ_m2", 0.0)),
+            "frontier_cells_remaining": int(self.last_coverage.get("frontier_cells", 0)),
             "elapsed_sec": round(elapsed, 1),
             "visited_targets_count": len(self.visited_targets),
             "visited_1m_bins": len(self.visited_bins),
@@ -571,11 +1021,31 @@ class Nav2ExplorerCore:
             self._consec_frontier_aborts = 0
             self._last_abort_pose_xy = None
             if kind == "return_home":
-                self.state = "DONE"
-                return {"event": "RETURN_HOME_ARRIVED"}
+                self._return_hop_aborts = 0
+                self._return_hop_retry_clear = False
+                dist_h = (
+                    math.hypot(cur_pose[0] - self.start_xy[0], cur_pose[1] - self.start_xy[1])
+                    if (cur_pose is not None and self.start_xy is not None)
+                    else 0.0
+                )
+                if dist_h <= self.home_arrive_tol_m:
+                    if self.loop_close_dwell_sec > 0.0 and self._loop_close_dwell_since_mono is None:
+                        return {"event": "RETURN_HOME_ARRIVED_WAIT_LOOP_CLOSE", "dist_to_home_m": round(dist_h, 2)}
+                    self.state = "DONE"
+                    self.final_dist_to_home_m = round(dist_h, 2)
+                    self.completed_cleanly = self.return_reason in ("all_frontiers_and_doors_mapped", "coverage_plateau_mapped")
+                    return {"event": "RETURN_HOME_ARRIVED", "dist_to_home_m": self.final_dist_to_home_m}
+                if self.enable_topo_graph and self._return_hop_node_id is not None:
+                    hop_done = self._return_hop_node_id
+                    self._return_hop_node_id = None
+                    return {"event": "RETURN_HOME_HOP_ARRIVED", "hop_node_id": hop_done, "dist_to_home_m": round(dist_h, 2)}
+                return {"event": "RETURN_HOME_NOT_AT_HOME", "dist_to_home_m": round(dist_h, 2)}
             if kind == "door_staging" and self.state == "VERIFY_AND_ENTER_DOOR":
                 self.door_substate = "WAIT_VLM"
                 return {"event": "DOOR_STAGING_ARRIVED"}
+            if kind == "door_view_shift" and self.state == "VERIFY_AND_ENTER_DOOR":
+                self._door_view_shift_done = True
+                return {"event": "DOOR_VIEW_SHIFT_ARRIVED"}
             if kind == "door_through" and self.state == "VERIFY_AND_ENTER_DOOR":
                 if self.active_door is not None:
                     self.door_queue.mark_entered(int(self.active_door["queue_id"]))
@@ -590,7 +1060,25 @@ class Nav2ExplorerCore:
                 self.no_frontier_since_mono = None
                 return {"event": "DOOR_ENTERED", "door_id": door_id}
             if kind == "frontier":
+                elapsed_goal = float(now_mono) - float(self.active_goal_sent_mono)
+                moved_m = (
+                    math.hypot(cur_pose[0] - self._goal_dispatch_pose_xy[0], cur_pose[1] - self._goal_dispatch_pose_xy[1])
+                    if (cur_pose is not None and self._goal_dispatch_pose_xy is not None)
+                    else 999.0
+                )
+                # Prevent 0.3 s pullback-on-self spin loops: if Nav2 succeeded immediately without moving,
+                # blacklist this frontier so Go2 moves on to the next unexplored region!
+                if elapsed_goal < 2.0 and moved_m < 0.45 and goal_xy is not None:
+                    self.blacklist.record_failure(goal_xy, float(now_mono))
+                    if raw_xy is not None:
+                        self.blacklist.record_failure(raw_xy, float(now_mono))
+                    self.frontiers_blacklisted += 1
+                    return {"event": "FRONTIER_ARRIVED_NO_PROGRESS_BLACKLISTED", "xy": goal_xy}
                 self.frontiers_arrived += 1
+                if goal_xy is not None:
+                    self._arrived_frontiers.append((float(goal_xy[0]), float(goal_xy[1]), float(now_mono)))
+                    if len(self._arrived_frontiers) > 40:
+                        self._arrived_frontiers = self._arrived_frontiers[-40:]
             return {"event": "FRONTIER_ARRIVED"}
 
         # ABORTED or CANCELED
@@ -616,6 +1104,11 @@ class Nav2ExplorerCore:
                     self._same_spot_aborts = 0
             return {"event": "FRONTIER_BLACKLISTED", "xy": goal_xy}
 
+        if kind == "door_view_shift" and self.state == "VERIFY_AND_ENTER_DOOR" and status == "ABORTED":
+            # Even if Nav2 couldn't complete the lateral view shift, proceed directly to VLM View #2
+            self._door_view_shift_done = True
+            return {"event": "DOOR_VIEW_SHIFT_ABORTED_PROCEED_VLM"}
+
         if kind in ("door_staging", "door_through") and self.active_door is not None and status == "ABORTED":
             did = int(self.active_door["queue_id"])
             retries = int(self.active_door.get("retries", 0)) + 1
@@ -628,13 +1121,27 @@ class Nav2ExplorerCore:
                 self.door_substate = ""
                 self.door_verifier.reset()
                 return {"event": "DOOR_FAILED", "door_id": did, "reason": f"nav_abort_{kind}"}
-            # Re-attempt staging cleanly
+            # Re-attempt staging cleanly with a fresh staging timer
             self.door_substate = "STAGING"
+            self.active_door_staging_since = float(now_mono)
             return {"event": "DOOR_RETRY", "door_id": did, "retries": retries}
 
         if kind == "return_home" and status == "ABORTED":
-            # Keep trying or finish safely if close
-            return {"event": "RETURN_HOME_ABORTED"}
+            self._return_home_aborts += 1
+            if self.enable_topo_graph:
+                self._return_hop_aborts += 1
+                if self._return_hop_aborts == 1:
+                    # Hop abort #1: clear costmaps, snap hop to free space, and retry once
+                    self._return_hop_retry_clear = True
+                elif self._return_hop_aborts >= 2 and self._return_hop_node_id is not None:
+                    # Hop abort #2+: penalize edge so Dijkstra reroutes; on #3+ skip this node
+                    if cur_pose is not None:
+                        self.topo_graph.record_hop_failure(cur_pose, self._return_hop_node_id, float(now_mono))
+                    if self._return_hop_aborts >= 3 and self._return_hop_node_id != self.topo_graph.home_node_id:
+                        self._return_skipped_nodes.add(self._return_hop_node_id)
+                        self._return_hop_aborts = 0
+                    self._return_hop_node_id = None
+            return {"event": "RETURN_HOME_ABORTED", "aborts": self._return_home_aborts}
 
         return {"event": f"NAV_{status}"}
 
@@ -663,15 +1170,58 @@ class Nav2ExplorerCore:
         preferred_lidar_bearing_rad: Optional[float] = None,
         vlm_available: bool = True,
         scan_consistency: float = 1.0,
+        tf_map_ok: bool = True,
     ) -> Dict[str, Any]:
         """Evaluate one control tick and return the exact action for the ROS 2 node."""
         rx, ry, ryaw = float(pose[0]), float(pose[1]), float(pose[2])
-        self.record_pose((rx, ry), now_mono)
         vg = vlm_guidance or {}
 
         if self.state == "DONE":
             self.last_status_banner = "DONE"
             return {"action": "DONE", "reason": self.return_reason or "mapping_complete"}
+
+        # 0. READINESS GATE: never record start_xy or send goals before map->base_link TF
+        #    and map bounds contain Go2! Times out cleanly instead of waiting forever.
+        if not self._ready:
+            has_map = (
+                grid_data is not None
+                and grid_width >= 4
+                and grid_height >= 4
+                and grid_resolution > 0.0
+            )
+            in_bounds = (
+                has_map
+                and is_pose_inside_map_bounds((rx, ry), grid_width, grid_height, grid_resolution, grid_origin_xy)
+            )
+            if bool(tf_map_ok) and in_bounds:
+                self._ready = True
+                if self.start_yaw is None:
+                    self.start_yaw = float(ryaw)
+            else:
+                if self._readiness_wait_start_mono is None:
+                    self._readiness_wait_start_mono = float(now_mono)
+                waited = float(now_mono) - self._readiness_wait_start_mono
+                if waited >= self.readiness_timeout_sec:
+                    self.state = "DONE"
+                    self.completed_cleanly = False
+                    self.return_reason = "readiness_timeout"
+                    self.last_status_banner = "READINESS_TIMEOUT"
+                    return {
+                        "action": "DONE",
+                        "reason": f"readiness_timeout ({waited:.1f}s; tf_ok={bool(tf_map_ok)}, map={grid_width}x{grid_height}, in_bounds={in_bounds})",
+                    }
+                self.last_status_banner = "WAIT_MAP_AND_TF"
+                return {
+                    "action": "WAIT_READY",
+                    "reason": f"WAIT_MAP_AND_TF ({waited:.1f}s; tf_ok={bool(tf_map_ok)}, map={grid_width}x{grid_height}, in_bounds={in_bounds})",
+                }
+
+        self.record_pose((rx, ry), now_mono)
+        self.topo_graph.record_robot_pose((rx, ry), now_mono)
+        if self.mode != "baseline" and self.door_beliefs:
+            self.topo_graph.sync_door_beliefs(self.door_beliefs, (rx, ry), now_mono)
+        if grid_data is not None and grid_width >= 3 and grid_height >= 3 and grid_resolution > 0.0:
+            self.last_coverage = compute_map_coverage_stats(grid_data, grid_width, grid_height, grid_resolution)
 
         # 1. HARD SAFETY GUARDS (always outrank Nav2!)
         if abs(float(tilt_deg)) >= self.imu_tilt_limit_deg:
@@ -718,16 +1268,23 @@ class Nav2ExplorerCore:
         if forward_stall:
             if self.active_goal_xy is not None and self.active_goal_kind == "frontier":
                 self.blacklist.record_failure(self.active_goal_xy, float(now_mono))
+                if self.active_raw_frontier_xy is not None:
+                    self.blacklist.record_failure(self.active_raw_frontier_xy, float(now_mono))
                 self.frontiers_blacklisted += 1
             is_glass = str(forward_stall_reason or "glass_bump_stall") == "glass_bump_stall"
             if self.state == "VERIFY_AND_ENTER_DOOR" and self.active_door is not None:
                 self._fail_active_door("glass_bump" if is_glass else "front_legs_stall")
             self.nav_busy = False
             self.active_goal_xy = None
+            self.active_raw_frontier_xy = None
             self.active_goal_kind = ""
             if is_glass:
                 wall_x = rx + 0.50 * math.cos(ryaw)
                 wall_y = ry + 0.50 * math.sin(ryaw)
+                # Immediately update local DoorBelief, purge queued doors (e.g. GAP #7), and block future frontiers
+                self._record_confirmed_glass_barrier(
+                    (wall_x, wall_y), (rx, ry), float(now_mono), reason="physical_glass_bump"
+                )
                 self.last_status_banner = "GLASS_BUMP_STEP_BACK"
                 return {
                     "action": "GLASS_BUMP_PROVEN",
@@ -746,14 +1303,61 @@ class Nav2ExplorerCore:
                 "escape_vx": -ESCAPE_STEP_VX,
             }
 
-        # 1c. ACTIVE VLM CLOSED / GLASS DOOR SHIELD DURING EXPLORE_FRONTIER
+        # 1c. BELIEF-DRIVEN MID-DRIVE GLASS DOOR CANCEL WITH HYSTERESIS
+        # Triggers only when p_glass >= glass_cancel_trigger_p (0.65) AND n_vlm_obs >= 2,
+        # latching until p_glass <= glass_cancel_clear_p (0.40) with a cooldown so a single noisy frame
+        # never chatter-cancels Nav2 mid-drive!
+        if (
+            self.mode != "baseline"
+            and self.state == "EXPLORE_FRONTIER"
+            and self.active_goal_xy is not None
+            and self.active_goal_kind == "frontier"
+        ):
+            for did_b, b in list(self.door_beliefs.items()):
+                if did_b in self._glass_cancel_latched_doors and b.p_glass <= self.glass_cancel_clear_p:
+                    self._glass_cancel_latched_doors.discard(did_b)
+                if b.p_glass >= self.glass_cancel_trigger_p and b.n_vlm_obs >= self.glass_cancel_min_vlm_obs:
+                    # Only cancel mid-drive if the glass door is actually nearby (<= 3.5 m ahead)
+                    # AND the active goal crosses onto the glass-blocked side (not escaping down the corridor!).
+                    dist_to_door = math.hypot(b.xy[0] - rx, b.xy[1] - ry)
+                    if dist_to_door <= 3.5 and _ray_crosses_glass_door(
+                        b, (rx, ry), self.active_goal_xy, seg_tol_m=1.15, goal_tol_m=1.50
+                    ):
+                        already_latched = did_b in self._glass_cancel_latched_doors
+                        cooldown_ok = (float(now_mono) - self._last_glass_cancel_mono) >= self.glass_cancel_cooldown_sec
+                        if (not already_latched) or cooldown_ok:
+                            self._glass_cancel_latched_doors.add(did_b)
+                            self._last_glass_cancel_mono = float(now_mono)
+                            self.blacklist.record_failure(self.active_goal_xy, float(now_mono))
+                            if self.active_raw_frontier_xy is not None:
+                                self.blacklist.record_failure(self.active_raw_frontier_xy, float(now_mono))
+                            self._purge_queued_doors_near(b.xy, 2.0, "belief_glass_wall")
+                            self.frontiers_blacklisted += 1
+                            self.nav_busy = False
+                            self.active_goal_xy = None
+                            self.active_raw_frontier_xy = None
+                            self.active_goal_kind = ""
+                            self.last_status_banner = "BELIEF_GLASS_WALL_CANCEL"
+                            return {
+                                "action": "GLASS_BARRIER_STOP",
+                                "reason": f"BELIEF_GLASS_HYSTERESIS_CANCEL ({did_b}, p_glass={b.p_glass:.2f}, n={b.n_vlm_obs})",
+                                "mark_closed_door": {
+                                    "door_xy": [round(b.xy[0], 2), round(b.xy[1], 2)],
+                                    "approach_xy": [round(rx, 2), round(ry, 2)],
+                                    "kind": "GLASS_CLOSED",
+                                },
+                            }
+
+        # 1c-legacy. ACTIVE VLM CLOSED / GLASS DOOR SHIELD DURING EXPLORE_FRONTIER (fallback when no DoorBelief yet)
         # When Qwen3-VL sees a closed or glass door ahead AND Go2's active frontier lies in that forward cone,
         # stop immediately, stamp a wide virtual wall on /go2/fused_map, blacklist that frontier, and reroute!
         if (
-            self.state == "EXPLORE_FRONTIER"
+            self.mode != "baseline"
+            and self.state == "EXPLORE_FRONTIER"
             and (vg.get("glass_door_ahead") or vg.get("closed_door_ahead"))
             and self.active_goal_xy is not None
             and self.active_goal_kind == "frontier"
+            and not self.door_beliefs
         ):
             goal_bearing = wrap_pi(math.atan2(self.active_goal_xy[1] - ry, self.active_goal_xy[0] - rx) - ryaw)
             if abs(goal_bearing) <= math.radians(50.0):
@@ -777,8 +1381,8 @@ class Nav2ExplorerCore:
                     },
                 }
 
-        # 1d. LIVE VLM HAZARD STOP & DIRECT PERSON YIELD (pauses Nav2 cleanly when lane is blocked)
-        if vg.get("hazard_stop"):
+        # 1d. LIVE VLM HAZARD STOP & DIRECT PERSON YIELD (disabled in baseline mode)
+        if self.mode != "baseline" and vg.get("hazard_stop"):
             if self.active_goal_xy is not None and self.active_goal_kind == "frontier":
                 self.blacklist.record_failure(self.active_goal_xy, float(now_mono))
                 self.frontiers_blacklisted += 1
@@ -788,7 +1392,7 @@ class Nav2ExplorerCore:
             self.last_status_banner = "VLM_HAZARD_HOLD"
             return {"action": "VLM_HAZARD_HOLD", "reason": "VLM_HAZARD_STOP"}
 
-        if vg.get("person_blocking"):
+        if self.mode != "baseline" and vg.get("person_blocking"):
             if self.person_yield_since_mono is None:
                 self.person_yield_since_mono = float(now_mono)
             if (float(now_mono) - self.person_yield_since_mono) < PERSON_YIELD_MAX_SEC:
@@ -824,25 +1428,172 @@ class Nav2ExplorerCore:
                     self.return_reason = f"max_duration ({elapsed:.0f}s >= {self.max_duration_sec:.0f}s)"
                     self._enter_return_home()
 
-        # 3. STATE: RETURN_HOME
+        # 3. STATE: RETURN_HOME (honest arrival check + 1 costmap-clear/offset recovery + abort cap)
         if self.state == "RETURN_HOME":
-            if should_close_loop_return(True, False, (rx, ry), self.start_xy, close_radius_m=1.5):
+            dist_h = (
+                math.hypot(rx - self.start_xy[0], ry - self.start_xy[1])
+                if self.start_xy is not None
+                else 0.0
+            )
+            if should_close_loop_return(True, False, (rx, ry), self.start_xy, close_radius_m=self.home_arrive_tol_m):
+                # Optional final start_yaw alignment + stationary dwell so front-only L1 LiDAR
+                # re-observes the start corridor and lets slam_toolbox snap loop closure before saving!
+                if self.loop_close_dwell_sec > 0.0:
+                    yaw_err = abs(wrap_pi((self.start_yaw if self.start_yaw is not None else ryaw) - ryaw))
+                    if yaw_err > 0.45 and self._loop_close_dwell_since_mono is None:
+                        if self._loop_close_align_started_mono is None:
+                            self._loop_close_align_started_mono = float(now_mono)
+                            self.active_goal_xy = (rx, ry)
+                            self.active_goal_yaw = float(self.start_yaw if self.start_yaw is not None else ryaw)
+                            self.active_goal_kind = "return_home"
+                            self.nav_busy = True
+                            return {
+                                "action": "NAV_TO_POSE",
+                                "kind": "return_home",
+                                "xy": (rx, ry),
+                                "yaw": self.active_goal_yaw,
+                                "reason": f"LOOP_CLOSE_ALIGN_START_YAW (err={math.degrees(yaw_err):.0f}deg)",
+                            }
+                        if (float(now_mono) - self._loop_close_align_started_mono) < 6.0 and self.nav_busy:
+                            return {
+                                "action": "WAIT_NAV",
+                                "reason": f"LOOP_CLOSE_ALIGN_WAIT (err={math.degrees(yaw_err):.0f}deg)",
+                            }
+                    if self._loop_close_dwell_since_mono is None:
+                        self._loop_close_dwell_since_mono = float(now_mono)
+                        self.nav_busy = False
+                        self.active_goal_xy = None
+                        self.active_goal_kind = ""
+                        return {
+                            "action": "CANCEL_NAV",
+                            "reason": f"LOOP_CLOSE_DWELL_START ({self.loop_close_dwell_sec:.1f}s)",
+                        }
+                    dwelled = float(now_mono) - self._loop_close_dwell_since_mono
+                    if dwelled < self.loop_close_dwell_sec:
+                        return {
+                            "action": "IDLE",
+                            "reason": f"LOOP_CLOSE_DWELL ({dwelled:.1f}/{self.loop_close_dwell_sec:.1f}s)",
+                        }
                 self.state = "DONE"
                 self.nav_busy = False
-                return {"action": "DONE", "reason": f"returned_home ({self.return_reason})"}
+                self.final_dist_to_home_m = round(dist_h, 2)
+                self.completed_cleanly = self.return_reason in ("all_frontiers_and_doors_mapped", "coverage_plateau_mapped")
+                return {
+                    "action": "DONE",
+                    "reason": f"returned_home (dist_to_home={dist_h:.2f}m, {self.return_reason})",
+                }
+            if self._return_home_aborts >= self.max_return_home_aborts:
+                self.state = "DONE"
+                self.nav_busy = False
+                self.final_dist_to_home_m = round(dist_h, 2)
+                self.completed_cleanly = False
+                return {
+                    "action": "DONE",
+                    "reason": (
+                        f"incomplete_return_home_failed (dist_to_home={dist_h:.2f}m, "
+                        f"aborts={self._return_home_aborts}, {self.return_reason})"
+                    ),
+                }
+            if self.enable_topo_graph:
+                if self._return_hop_retry_clear:
+                    self._return_hop_retry_clear = False
+                    self.nav_busy = False
+                    return {
+                        "action": "CLEAR_COSTMAPS_AND_RETRY_HOME",
+                        "reason": f"RETURN_HOME_HOP_RETRY_CLEAR (aborts={self._return_home_aborts}, dist={dist_h:.2f}m)",
+                    }
+                if not self.nav_busy and self.start_xy is not None:
+                    def _is_occ(xy_pt: Tuple[float, float]) -> bool:
+                        if grid_data is None or grid_width < 4 or grid_height < 4 or grid_resolution <= 0.0:
+                            return False
+                        cc = int(math.floor((xy_pt[0] - grid_origin_xy[0]) / grid_resolution))
+                        rr = int(math.floor((xy_pt[1] - grid_origin_xy[1]) / grid_resolution))
+                        if 0 <= cc < grid_width and 0 <= rr < grid_height:
+                            return int(grid_data[rr * grid_width + cc]) >= 65
+                        return False
+
+                    def _snap_free(xy_pt: Tuple[float, float], r_pt: Tuple[float, float]) -> Tuple[float, float]:
+                        if grid_data is None or grid_width < 4 or grid_height < 4 or grid_resolution <= 0.0:
+                            return xy_pt
+                        return pull_goal_into_free_space(
+                            grid_data,
+                            grid_width,
+                            grid_height,
+                            grid_resolution,
+                            grid_origin_xy,
+                            xy_pt,
+                            r_pt,
+                            pullback_m=0.80,
+                        )
+
+                    hop = self.topo_graph.next_return_hop(
+                        (rx, ry),
+                        float(now_mono),
+                        snap_fn=_snap_free,
+                        is_occupied_fn=_is_occ,
+                        exclude_nodes=self._return_skipped_nodes,
+                    )
+                    if hop is not None:
+                        target_home = hop["xy"]
+                        self._return_hop_node_id = str(hop["node_id"])
+                        self.active_goal_xy = target_home
+                        if self._return_hop_node_id == self.topo_graph.home_node_id and self.start_yaw is not None:
+                            self.active_goal_yaw = float(self.start_yaw)
+                        else:
+                            self.active_goal_yaw = math.atan2(target_home[1] - ry, target_home[0] - rx)
+                        self.active_goal_kind = "return_home"
+                        self.nav_busy = True
+                        return {
+                            "action": "NAV_TO_POSE",
+                            "kind": "return_home",
+                            "xy": target_home,
+                            "yaw": self.active_goal_yaw,
+                            "hop_node_id": self._return_hop_node_id,
+                            "reason": f"RETURN_HOME_HOP ({self._return_hop_node_id}, dist={dist_h:.2f}m, {self.return_reason})",
+                        }
+            if (
+                self._return_home_aborts >= RETURN_HOME_RECOVERY_ABORT_COUNT
+                and not self._return_home_recovery_tried
+                and self.start_xy is not None
+            ):
+                self._return_home_recovery_tried = True
+                self.nav_busy = False
+                # Offset approach point pulled into free space toward robot so home-corner inflation doesn't block
+                if grid_data is not None and grid_width >= 4 and grid_height >= 4 and grid_resolution > 0.0:
+                    self._return_home_offset_xy = pull_goal_into_free_space(
+                        grid_data,
+                        grid_width,
+                        grid_height,
+                        grid_resolution,
+                        grid_origin_xy,
+                        self.start_xy,
+                        (rx, ry),
+                        pullback_m=0.85,
+                    )
+                else:
+                    self._return_home_offset_xy = self.start_xy
+                return {
+                    "action": "CLEAR_COSTMAPS_AND_RETRY_HOME",
+                    "reason": f"RETURN_HOME_RECOVERY_CLEAR_COSTMAPS (aborts={self._return_home_aborts}, dist={dist_h:.2f}m)",
+                }
             if not self.nav_busy and self.start_xy is not None:
-                self.active_goal_xy = self.start_xy
-                self.active_goal_yaw = math.atan2(self.start_xy[1] - ry, self.start_xy[0] - rx)
+                target_home = self._return_home_offset_xy or self.start_xy
+                self.active_goal_xy = target_home
+                self.active_goal_yaw = (
+                    float(self.start_yaw)
+                    if self.start_yaw is not None
+                    else math.atan2(target_home[1] - ry, target_home[0] - rx)
+                )
                 self.active_goal_kind = "return_home"
                 self.nav_busy = True
                 return {
                     "action": "NAV_TO_POSE",
                     "kind": "return_home",
-                    "xy": self.start_xy,
+                    "xy": target_home,
                     "yaw": self.active_goal_yaw,
-                    "reason": f"RETURN_HOME ({self.return_reason})",
+                    "reason": f"RETURN_HOME (dist={dist_h:.2f}m, {self.return_reason})",
                 }
-            return {"action": "WAIT_NAV", "reason": f"RETURN_HOME ({self.return_reason})"}
+            return {"action": "WAIT_NAV", "reason": f"RETURN_HOME (dist={dist_h:.2f}m, {self.return_reason})"}
 
         # 4. STATE: VERIFY_AND_ENTER_DOOR
         if self.state == "VERIFY_AND_ENTER_DOOR":
@@ -887,6 +1638,7 @@ class Nav2ExplorerCore:
         self.active_door_staging = None
         self.active_door_through = None
         self.active_door_staging_since = 0.0
+        self._door_view_shift_done = False
         self.door_substate = ""
         self.door_verifier.reset()
 
@@ -951,9 +1703,9 @@ class Nav2ExplorerCore:
                     "reason": f"VLM_KEYFRAME_DWELL_WAIT (seq={vlm_seq}/{self._vlm_dwell_target_seq}, {frame_elapsed:.1f}s)",
                 }
 
-        # Check if we should pause MID-CORRIDOR (>= 4.0 m traveled since last VLM dwell) to mark tables/chairs/doors
+        # Check if we should pause MID-CORRIDOR (only when legacy periodic dwell is explicitly enabled)
         dist_since_dwell = math.hypot(rx - self._last_vlm_dwell_xy[0], ry - self._last_vlm_dwell_xy[1])
-        if vlm_available and self.nav_busy and dist_since_dwell >= VLM_DWELL_MID_CORRIDOR_M:
+        if self.enable_periodic_vlm_dwell and self.mode != "baseline" and vlm_available and self.nav_busy and dist_since_dwell >= VLM_DWELL_MID_CORRIDOR_M:
             self._last_vlm_dwell_xy = (rx, ry)
             self._vlm_dwell_active = True
             self._vlm_dwell_target_seq = int(vlm_seq) + 1
@@ -974,17 +1726,79 @@ class Nav2ExplorerCore:
                 "reason": f"VLM_KEYFRAME_DWELL_SCAN (mid_corridor={dist_since_dwell:.1f}m, seq->{self._vlm_dwell_target_seq})",
             }
 
+        # 0b. Coverage-plateau auto-finish: stop wandering once new free area plateaus (< 2.5 m^2 over 60 s)
+        cur_free_m2 = float(self.last_coverage.get("known_free_m2", 0.0))
+        if cur_free_m2 > 0.0:
+            self._coverage_history.append((float(now_mono), cur_free_m2))
+            cutoff = float(now_mono) - (self.plateau_window_sec + 5.0)
+            while self._coverage_history and self._coverage_history[0][0] < cutoff:
+                self._coverage_history.pop(0)
+            warmup_req = max(self.plateau_window_sec, COVERAGE_PLATEAU_WARMUP_SEC if self.plateau_window_sec >= 70.0 else self.plateau_window_sec)
+            if (
+                self.enable_coverage_plateau
+                and self.start_mono is not None
+                and (float(now_mono) - self.start_mono) >= warmup_req
+                and len(self._coverage_history) >= 2
+                and (float(now_mono) - self._coverage_history[0][0]) >= 0.90 * self.plateau_window_sec
+                and (cur_free_m2 - self._coverage_history[0][1]) < self.plateau_min_gain_m2
+                and self.door_queue.pending_count() == 0
+            ):
+                # Topological plateau deferral: if a reachable OPEN or high-VoI UNCERTAIN portal
+                # still has unexplored area behind it, inspect/traverse it before finishing (capped at 60 s)!
+                if self.enable_topo_graph:
+                    has_portal, pinfo = self.topo_graph.has_unexplored_reachable_portal(
+                        (rx, ry),
+                        float(now_mono),
+                        grid_data=grid_data,
+                        grid_width=grid_width,
+                        grid_height=grid_height,
+                        grid_resolution=grid_resolution,
+                        grid_origin_xy=grid_origin_xy,
+                    )
+                    if has_portal and pinfo is not None:
+                        if self._plateau_defer_since is None:
+                            self._plateau_defer_since = float(now_mono)
+                        if (float(now_mono) - self._plateau_defer_since) < PLATEAU_DEFERRAL_MAX_SEC:
+                            self.topo_graph.mark_portal_inspected(str(pinfo["node_id"]), float(now_mono))
+                            self.enqueue_door_candidate(
+                                tuple(pinfo["door_xy"]),
+                                (rx, ry),
+                                source="topo_voi_portal",
+                                now_mono=float(now_mono),
+                            )
+                            if self.door_queue.pending_count() > 0:
+                                self.state = "VERIFY_AND_ENTER_DOOR"
+                                self.door_substate = ""
+                                self.nav_busy = False
+                                self.active_goal_xy = None
+                                self.active_raw_frontier_xy = None
+                                self.active_goal_kind = ""
+                                return {
+                                    "action": "CANCEL_NAV",
+                                    "reason": f"TOPO_PLATEAU_DEFER_PORTAL ({pinfo['node_id']}, A_unk={pinfo.get('unknown_area_m2', 0)}m2)",
+                                }
+                self.return_reason = "coverage_plateau_mapped"
+                self._enter_return_home()
+                return {
+                    "action": "CANCEL_NAV",
+                    "reason": f"COVERAGE_PLATEAU_RETURN_HOME (gain={cur_free_m2 - self._coverage_history[0][1]:.1f}m2/{self.plateau_window_sec:.0f}s)",
+                }
+
         # If Nav2 is already committed to a frontier goal, DO NOT ping-pong / preempt it!
         # Only pick a new frontier when: (a) arrived within arrive_dist_m, (b) raw frontier's
-        # unknown cells are already mapped, (c) goal timed out (45s), or (d) Nav2 returned SUCCEEDED/ABORTED.
+        # unknown cells are already mapped, (c) goal timed out (16s) or stalled (8s no progress), or (d) Nav2 returned SUCCEEDED/ABORTED.
         if self.nav_busy and self.active_goal_kind == "frontier" and self.active_goal_xy is not None:
             dist_to_cur = math.hypot(self.active_goal_xy[0] - rx, self.active_goal_xy[1] - ry)
             goal_age = float(now_mono) - self.active_goal_sent_mono
+            if self._last_progress_xy is None or math.hypot(rx - self._last_progress_xy[0], ry - self._last_progress_xy[1]) >= FRONTIER_NO_PROGRESS_MIN_M:
+                self._last_progress_xy = (rx, ry)
+                self._last_progress_mono = float(now_mono)
+            no_prog_age = float(now_mono) - self._last_progress_mono
             check_xy = self.active_raw_frontier_xy or self.active_goal_xy
             still_unmapped = is_goal_still_unmapped_frontier(
                 grid_data, grid_width, grid_height, grid_resolution, grid_origin_xy, check_xy
             )
-            if goal_age >= FRONTIER_GOAL_TIMEOUT_SEC:
+            if goal_age >= FRONTIER_GOAL_TIMEOUT_SEC or no_prog_age >= FRONTIER_NO_PROGRESS_SEC:
                 self.blacklist.record_failure(self.active_goal_xy, float(now_mono))
                 if self.active_raw_frontier_xy is not None:
                     self.blacklist.record_failure(self.active_raw_frontier_xy, float(now_mono))
@@ -994,8 +1808,13 @@ class Nav2ExplorerCore:
                 self.active_goal_xy = None
                 self.active_raw_frontier_xy = None
                 self.active_goal_kind = ""
+                if no_prog_age >= FRONTIER_NO_PROGRESS_SEC:
+                    return {"action": "CANCEL_NAV", "reason": f"FRONTIER_NO_PROGRESS_BLACKLIST ({no_prog_age:.1f}s)"}
             elif dist_to_cur <= self.frontier_arrive_dist_m or not still_unmapped:
                 self.frontiers_arrived += 1
+                self._arrived_frontiers.append((float(self.active_goal_xy[0]), float(self.active_goal_xy[1]), float(now_mono)))
+                if len(self._arrived_frontiers) > 40:
+                    self._arrived_frontiers = self._arrived_frontiers[-40:]
                 self._consec_frontier_aborts = 0
                 self._same_spot_aborts = 0
                 self.nav_busy = False
@@ -1005,6 +1824,21 @@ class Nav2ExplorerCore:
             else:
                 self.no_frontier_since_mono = None
                 return {"action": "WAIT_NAV", "reason": "EXPLORE_FRONTIER"}
+
+        # In topological belief-graph mode, if Go2 is right next to a queued VLM-confirmed open door (<= 3.5 m),
+        # inspect & enter it promptly instead of walking away for minutes!
+        if self.enable_topo_graph and not self.nav_busy and self.door_queue.pending_count() > 0:
+            for de in getattr(self.door_queue, "_entries", []):
+                if de.get("status") == "queued" and de.get("source") in ("vlm_open_door", "topo_voi_portal"):
+                    dxy = de.get("door_xy")
+                    if dxy is not None and math.hypot(float(dxy[0]) - rx, float(dxy[1]) - ry) <= 3.5:
+                        self.state = "VERIFY_AND_ENTER_DOOR"
+                        self.door_substate = ""
+                        self.nav_busy = False
+                        self.active_goal_xy = None
+                        self.active_raw_frontier_xy = None
+                        self.active_goal_kind = ""
+                        return {"action": "CANCEL_NAV", "reason": "NEARBY_OPEN_DOOR_SWITCH_TO_VERIFY"}
 
         # Earlier door exploitation: if >= 4 consecutive frontiers aborted and queued doors exist,
         # switch cleanly to VERIFY_AND_ENTER_DOOR instead of wasting minutes retrying unreachable goals!
@@ -1018,8 +1852,8 @@ class Nav2ExplorerCore:
             self.active_goal_kind = ""
             return {"action": "CANCEL_NAV", "reason": "FRONTIER_ABORTS_SWITCH_TO_DOORS"}
 
-        # Between frontiers: real vlm_seq-synchronized keyframe dwell every 3.5 m!
-        if vlm_available and dist_since_dwell >= VLM_DWELL_SPACING_M:
+        # Between frontiers: real vlm_seq-synchronized keyframe dwell (only when legacy periodic dwell is explicitly enabled)
+        if self.enable_periodic_vlm_dwell and self.mode != "baseline" and vlm_available and dist_since_dwell >= VLM_DWELL_SPACING_M:
             self._last_vlm_dwell_xy = (rx, ry)
             self._vlm_dwell_active = True
             self._vlm_dwell_target_seq = int(vlm_seq) + 1
@@ -1035,29 +1869,139 @@ class Nav2ExplorerCore:
                 "reason": f"VLM_KEYFRAME_DWELL_SCAN (dist={dist_since_dwell:.1f}m, seq->{self._vlm_dwell_target_seq})",
             }
 
+        # Prune expired recently-arrived frontiers (anti-loop spatial memory)
+        self._arrived_frontiers = [
+            (ax, ay, am) for (ax, ay, am) in self._arrived_frontiers if (float(now_mono) - am) <= RECENT_ARRIVED_TTL_SEC
+        ]
+
+        # Phase 5: If waiting for bounded-async VLM frontier choice (<= 2.0 s on near-ties), check reply or timeout
+        if self._vlm_chooser_wait_since is not None:
+            wait_elapsed = float(now_mono) - self._vlm_chooser_wait_since
+            got_choice = self._vlm_frontier_choice is not None
+            if not got_choice and wait_elapsed < VLM_CHOOSER_WAIT_MAX_SEC:
+                return {"action": "IDLE", "reason": f"VLM_CHOOSER_WAIT ({wait_elapsed:.1f}s)"}
+            self._vlm_chooser_wait_since = None
+
         best = None
         if grid_data is not None and grid_width >= 3 and grid_height >= 3 and grid_resolution > 0.0:
-            best = find_best_frontier_bearing(
+            cands = find_candidate_frontiers(
                 grid_data,
                 grid_width,
                 grid_height,
                 grid_resolution,
                 grid_origin_xy,
                 (rx, ry, ryaw),
+                max_candidates=5,
                 min_dist_m=1.4,
                 max_dist_m=40.0,
                 visited_bins=self.visited_bins,
                 visited_targets=self.visited_targets,
                 blacklist=self.blacklist,
                 now_mono=now_mono,
+                visit_cost_k=EXPLORER_VISIT_COST_K,
                 current_goal_xy=None,
-                preferred_lidar_bearing_rad=preferred_lidar_bearing_rad,
+                preferred_lidar_bearing_rad=(None if self.mode == "baseline" else preferred_lidar_bearing_rad),
             )
+            # Spatial anti-loop filter: suppress frontiers within 1.5 m of recently arrived spots (when alternatives exist)
+            if cands and self._arrived_frontiers:
+                fresh_cands = [
+                    c
+                    for c in cands
+                    if all(
+                        math.hypot(c["xy"][0] - ax, c["xy"][1] - ay) >= RECENT_ARRIVED_RADIUS_M
+                        for ax, ay, _ in self._arrived_frontiers
+                    )
+                ]
+                if fresh_cands:
+                    cands = fresh_cands
+
+            if cands:
+                # Phase 5: bounded-async VLM-as-Chooser ONLY on near-ties (within 15% geo score) with 10 s cooldown
+                if (
+                    self.mode == "vlm_chooser"
+                    and vlm_available
+                    and len(cands) >= 2
+                    and self._vlm_frontier_choice is None
+                    and abs(float(cands[0]["geometric_score"]) - float(cands[1]["geometric_score"])) <= 0.15
+                    and (float(now_mono) - self._vlm_chooser_last_req_mono) >= VLM_CHOOSER_COOLDOWN_SEC
+                ):
+                    self._vlm_chooser_last_req_mono = float(now_mono)
+                    self._vlm_chooser_wait_since = float(now_mono)
+                    self._vlm_chooser_cands = list(cands)
+                    compact = [
+                        {
+                            "id": int(c["id"]),
+                            "bearing_deg": round(math.degrees(float(c["bearing"])), 1),
+                            "dist_m": round(float(c["bfs_dist"]), 1),
+                            "info_gain": round(float(c["info_gain"]), 2),
+                            "desc": f"frontier at {math.degrees(float(c['bearing'])):+.0f}deg, {float(c['bfs_dist']):.1f}m",
+                        }
+                        for c in cands[:4]
+                    ]
+                    return {
+                        "action": "REQUEST_VLM_CHOICE",
+                        "candidates": compact,
+                        "explored_summary": f"mapped={cur_free_m2:.0f}m2, visited_regions={len(self.visited_targets)}",
+                        "reason": f"VLM_CHOOSER_TIEBREAK ({len(compact)} cands)",
+                    }
+
+                if self.mode == "baseline":
+                    top = cands[0]
+                    best = (float(top["xy"][0]), float(top["xy"][1]), float(top["bearing"]))
+                else:
+                    # Hard-filter candidates whose path crosses a confirmed glass/closed door belief
+                    # so Go2 never keeps dispatching goals straight back into a proven glass barrier!
+                    unblocked_cands = [
+                        c
+                        for c in cands
+                        if not is_frontier_blocked_by_beliefs(
+                            c,
+                            (rx, ry),
+                            self.door_beliefs,
+                            self.loc_conf,
+                            self.disagreement_engine,
+                            known_closed_xys=self.known_closed_xys,
+                        )
+                    ]
+                    if unblocked_cands:
+                        use_choice = self._vlm_frontier_choice if self.mode == "vlm_chooser" else None
+                        self._vlm_frontier_choice = None
+                        scored = sorted(
+                            unblocked_cands,
+                            key=lambda c: score_frontier_with_beliefs(
+                                c,
+                                (rx, ry),
+                                self.door_beliefs,
+                                self.loc_conf,
+                                self.disagreement_engine,
+                                vlm_choice=use_choice,
+                            ),
+                            reverse=True,
+                        )
+                        top = scored[0]
+                        best = (float(top["xy"][0]), float(top["xy"][1]), float(top["bearing"]))
+                    else:
+                        for c in cands:
+                            self.blacklist.record_failure((float(c["xy"][0]), float(c["xy"][1])), float(now_mono))
+                        self.frontiers_blacklisted += len(cands)
+                        best = None
 
         if best is None:
             if self.no_frontier_since_mono is None:
                 self.no_frontier_since_mono = now_mono
             elapsed_nf = now_mono - self.no_frontier_since_mono
+            if (
+                elapsed_nf >= 4.0
+                and elapsed_nf < self.no_frontier_sec_threshold
+                and self.frontiers_blacklisted > 0
+                and self._blacklist_refresh_count < 2
+                and len(getattr(self.blacklist, "entries", [])) > 0
+            ):
+                self._blacklist_refresh_count += 1
+                self.blacklist.entries.clear()
+                self._arrived_frontiers.clear()
+                self.no_frontier_since_mono = None
+                return {"action": "IDLE", "reason": f"REFRESH_TRANSIENT_BLACKLIST ({self._blacklist_refresh_count})"}
             if elapsed_nf >= self.no_frontier_sec_threshold:
                 if self.door_queue.pending_count() > 0:
                     self.state = "VERIFY_AND_ENTER_DOOR"
@@ -1067,29 +2011,69 @@ class Nav2ExplorerCore:
                     self.active_raw_frontier_xy = None
                     self.active_goal_kind = ""
                     return {"action": "CANCEL_NAV", "reason": "SWITCH_TO_DOOR_QUEUE"}
-                self.return_reason = "all_frontiers_and_doors_mapped"
+                if int(self.last_coverage.get("frontier_cells", 0)) > 0 and self.frontiers_blacklisted > 0:
+                    self.return_reason = "frontiers_exhausted_by_nav_aborts"
+                else:
+                    self.return_reason = "all_frontiers_and_doors_mapped"
                 self._enter_return_home()
-                return {"action": "CANCEL_NAV", "reason": "ALL_MAPPED_RETURN_HOME"}
+                return {"action": "CANCEL_NAV", "reason": f"SWITCH_RETURN_HOME ({self.return_reason})"}
             return {"action": "WAIT_NAV" if self.nav_busy else "IDLE", "reason": f"NO_FRONTIER_WAIT ({elapsed_nf:.1f}s)"}
 
-        # Valid reachable frontier exists — pull 0.55m into guaranteed free space so Nav2 never fails on edge cells!
+        # Valid reachable frontier exists:
+        # 1) If in topological-graph mode and this frontier is an open doorway bottleneck (0.60..1.50 m between jambs)
+        #    NOT blocked by a closed/glass DoorBelief, push +0.90 m THROUGH the doorway into the next wing!
+        # 2) Otherwise pull 0.35 m into free space so Nav2 never fails on edge cells.
         self.no_frontier_since_mono = None
         raw_fx, raw_fy = float(best[0]), float(best[1])
-        safe_fx, safe_fy = pull_goal_into_free_space(
-            grid_data,
-            grid_width,
-            grid_height,
-            grid_resolution,
-            grid_origin_xy,
-            (raw_fx, raw_fy),
-            (rx, ry),
-        )
-        goal_yaw = math.atan2(raw_fy - ry, raw_fx - rx)
+        through_pt: Optional[Tuple[float, float]] = None
+        if self.enable_topo_graph:
+            near_b = self._find_door_belief_near((raw_fx, raw_fy), radius_m=1.50)
+            blocked_by_door = near_b is not None and (
+                (near_b.p_glass >= 0.65 and near_b.n_vlm_obs >= 2)
+                or (near_b.p_open <= 0.30 and near_b.n_vlm_obs >= 2)
+            )
+            if not blocked_by_door:
+                through_pt = detect_doorway_frontier_through_pose(
+                    grid_data,
+                    grid_width,
+                    grid_height,
+                    grid_resolution,
+                    grid_origin_xy,
+                    (raw_fx, raw_fy),
+                    (rx, ry),
+                    push_through_m=0.90,
+                )
+        if through_pt is not None:
+            safe_fx, safe_fy = through_pt
+            goal_reason = "EXPLORE_THROUGH_DOORWAY"
+        else:
+            safe_fx, safe_fy = pull_goal_into_free_space(
+                grid_data,
+                grid_width,
+                grid_height,
+                grid_resolution,
+                grid_origin_xy,
+                (raw_fx, raw_fy),
+                (rx, ry),
+            )
+            goal_reason = "EXPLORE_FRONTIER"
+        # If pullback landed right on top of Go2 (< 0.45 m), blacklist this unreachable edge frontier
+        # immediately instead of dispatching a 0.3 s no-op goal to Nav2!
+        if math.hypot(safe_fx - rx, safe_fy - ry) < 0.45:
+            self.blacklist.record_failure((raw_fx, raw_fy), float(now_mono))
+            self.blacklist.record_failure((safe_fx, safe_fy), float(now_mono))
+            self.frontiers_blacklisted += 1
+            return {"action": "IDLE", "reason": "FRONTIER_PULLBACK_ON_SELF_BLACKLISTED"}
+
+        goal_yaw = math.atan2(safe_fy - ry, safe_fx - rx)
         self.active_raw_frontier_xy = (raw_fx, raw_fy)
         self.active_goal_xy = (safe_fx, safe_fy)
         self.active_goal_yaw = goal_yaw
         self.active_goal_kind = "frontier"
         self.active_goal_sent_mono = float(now_mono)
+        self._goal_dispatch_pose_xy = (rx, ry)
+        self._last_progress_xy = (rx, ry)
+        self._last_progress_mono = float(now_mono)
         self.nav_busy = True
         self.frontiers_dispatched += 1
         return {
@@ -1098,7 +2082,7 @@ class Nav2ExplorerCore:
             "xy": (safe_fx, safe_fy),
             "raw_xy": (raw_fx, raw_fy),
             "yaw": goal_yaw,
-            "reason": "EXPLORE_FRONTIER",
+            "reason": goal_reason,
         }
 
     def _step_door_state(
@@ -1139,10 +2123,24 @@ class Nav2ExplorerCore:
                 self.door_substate = ""
                 return {"action": "IDLE", "reason": "DOOR_QUEUE_EMPTY"}
             self.active_door = popped
+            self._door_view_shift_done = False
             self.door_verifier.reset()
             d_xy = (float(popped["door_xy"][0]), float(popped["door_xy"][1]))
             app_xy = popped.get("approach_xy")
             staging, through = compute_door_staging_and_through(d_xy, app_xy, (rx, ry))
+            if grid_data is not None and grid_width >= 4 and grid_height >= 4 and grid_resolution > 0.0:
+                sx_safe, sy_safe = pull_goal_into_free_space(
+                    grid_data,
+                    grid_width,
+                    grid_height,
+                    grid_resolution,
+                    grid_origin_xy,
+                    (staging[0], staging[1]),
+                    (rx, ry),
+                    pullback_m=0.0,
+                    clearance_m=FRONTIER_FREE_CLEARANCE_M,
+                )
+                staging = (sx_safe, sy_safe, staging[2])
             self.active_door_staging = staging
             self.active_door_through = through
             self.active_door_staging_since = float(now_mono)
@@ -1155,9 +2153,11 @@ class Nav2ExplorerCore:
         staging = self.active_door_staging or (rx, ry, ryaw)
         through = self.active_door_through or (d_xy[0], d_xy[1], ryaw)
 
-        # 2. Substate STAGING: let Nav2 drive cleanly to staging pose facing the door (with 22s timeout)
+        # 2. Substate STAGING: let Nav2 drive cleanly to staging pose facing the door (distance-scaled timeout)
         if self.door_substate == "STAGING":
-            if self.active_door_staging_since > 0.0 and (float(now_mono) - self.active_door_staging_since) >= DOOR_STAGING_TIMEOUT_SEC:
+            dist_st_init = math.hypot(staging[0] - rx, staging[1] - ry)
+            eff_staging_timeout = min(45.0, max(DOOR_STAGING_TIMEOUT_SEC, dist_st_init / 0.20 + 8.0))
+            if self.active_door_staging_since > 0.0 and (float(now_mono) - self.active_door_staging_since) >= eff_staging_timeout:
                 self._fail_active_door("staging_timeout")
                 self.nav_busy = False
                 self.active_goal_xy = None
@@ -1198,9 +2198,109 @@ class Nav2ExplorerCore:
                 }
             return {"action": "WAIT_NAV", "reason": f"DOOR_{did}_STAGING"}
 
-        # 3. Substate WAIT_VLM: pause cleanly and run DoorVerifyController (1-2 fresh VLM frames)
+        # 3. Substate WAIT_VLM: first consult Level 3 Disagreement+Belief Reasoner, then DoorVerifyController ("get another view")
         if self.door_substate == "WAIT_VLM":
+            if self.mode != "baseline":
+                door_belief = self._find_door_belief_near(d_xy)
+                if door_belief is not None:
+                    eff_loc_conf = min(float(self.loc_conf), max(0.0, min(1.0, float(scan_consistency))))
+                    gap_flag = (
+                        bool(
+                            doorway_gap.get("gap_found", doorway_gap.get("has_gap", False))
+                            or (
+                                doorway_gap.get("valid_scan", True)
+                                and not doorway_gap.get("front_bumper_blocked")
+                                and float(doorway_gap.get("narrow_front_m", 0.0)) >= 1.50
+                            )
+                        )
+                        if isinstance(doorway_gap, dict)
+                        else None
+                    )
+                    dec = self.disagreement_engine.evaluate_door_belief(
+                        door_belief,
+                        eff_loc_conf,
+                        lidar_sees_gap=gap_flag,
+                    )
+                    if dec.action == "RELOCALIZE_FIRST":
+                        if self._door_relocalize_id != did or self._door_relocalize_since_mono is None:
+                            self._door_relocalize_id = did
+                            self._door_relocalize_since_mono = float(now_mono)
+                        if (float(now_mono) - self._door_relocalize_since_mono) < 8.0:
+                            self.last_status_banner = f"DOOR_{did}_RELOCALIZE"
+                            return {
+                                "action": "WAIT_VLM",
+                                "door_id": did,
+                                "reason": f"DOOR_{did}_RELOCALIZE_FIRST ({dec.reason})",
+                            }
+                        # Bounded 8.0 s relocalize cap elapsed: fall through to 2-view DoorVerifyController
+                        self._door_relocalize_since_mono = None
+                    else:
+                        self._door_relocalize_since_mono = None
+                    if dec.action == "TREAT_AS_WALL":
+                        self.door_queue.mark_failed(did, "belief_glass_wall")
+                        self.active_door = None
+                        self.active_door_staging = None
+                        self.active_door_through = None
+                        self.door_substate = ""
+                        self.door_verifier.reset()
+                        return {
+                            "action": "DOOR_REJECTED",
+                            "door_id": did,
+                            "reason": f"DOOR_{did}_TREAT_AS_WALL ({dec.reason})",
+                            "mark_closed_door": {
+                                "door_xy": list(d_xy),
+                                "approach_xy": [staging[0], staging[1]],
+                                "kind": "GLASS_CLOSED",
+                            },
+                        }
+                    if dec.action == "SKIP":
+                        self.door_queue.mark_failed(did, "belief_closed_door")
+                        self.active_door = None
+                        self.active_door_staging = None
+                        self.active_door_through = None
+                        self.door_substate = ""
+                        self.door_verifier.reset()
+                        return {
+                            "action": "DOOR_REJECTED",
+                            "door_id": did,
+                            "reason": f"DOOR_{did}_SKIP ({dec.reason})",
+                            "mark_closed_door": {
+                                "door_xy": list(d_xy),
+                                "approach_xy": [staging[0], staging[1]],
+                                "kind": "CLOSED_DOOR",
+                            },
+                        }
+                    if dec.action == "ENTER":
+                        self.door_substate = "ENTERING"
+                        self.active_goal_xy = (through[0], through[1])
+                        self.active_goal_yaw = through[2]
+                        self.active_goal_kind = "door_through"
+                        self.nav_busy = True
+                        return {
+                            "action": "NAV_TO_POSE",
+                            "kind": "door_through",
+                            "xy": (through[0], through[1]),
+                            "yaw": through[2],
+                            "door_id": did,
+                            "mark_open_door": {"door_xy": list(d_xy), "approach_xy": [staging[0], staging[1]]},
+                            "reason": f"DOOR_{did}_BELIEF_ENTER ({dec.reason})",
+                        }
+                    # GET_ANOTHER_VIEW / APPROACH_SLOWLY -> fall through to DoorVerifyController!
+
             # Ensure DoorVerifyController knows staging pose is already satisfied
+            if self._door_view_shift_done:
+                self._door_view_shift_done = False
+                if self.door_verifier.phase == "SHIFT_VIEW_2":
+                    self.door_verifier.phase = "WAIT_VIEW_2"
+                elif self.door_verifier.phase == "ALIGN_HEADING":
+                    self.door_verifier.phase = "WAIT_VIEW_1"
+                self.door_verifier.await_seq_target = int(vlm_seq)
+                self.door_verifier.wait_start_mono = float(now_mono)
+                return {
+                    "action": "REQUEST_VLM",
+                    "door_id": did,
+                    "reason": f"DOOR_{did}_VIEW_SHIFT_QUERY_VLM",
+                }
             door_for_verify = dict(door)
             door_for_verify["approach_xy"] = (staging[0], staging[1])
             res = self.door_verifier.step(
@@ -1220,11 +2320,54 @@ class Nav2ExplorerCore:
                 self.door_substate = "STAGING"
                 return {"action": "IDLE", "reason": f"DOOR_{did}_RESTAGE"}
             if st in ("ALIGNING", "SHIFTING", "SHIFTING_VIEW_2"):
+                if self.nav_busy and self.active_goal_kind == "door_view_shift":
+                    if (float(now_mono) - float(self.active_goal_sent_mono)) < 4.5:
+                        return {"action": "WAIT_NAV", "reason": str(res.get("reason", f"DOOR_{did}_VIEW_SHIFT"))}
+                    # Timed out waiting on view shift -> advance directly to VLM query instead of stalling!
+                    self.nav_busy = False
+                    self.active_goal_xy = None
+                    self.active_goal_kind = ""
+                    self.door_verifier.phase = "WAIT_VIEW_2" if st == "SHIFTING_VIEW_2" else "WAIT_VIEW_1"
+                    self.door_verifier.await_seq_target = int(vlm_seq)
+                    self.door_verifier.wait_start_mono = float(now_mono)
+                    return {
+                        "action": "REQUEST_VLM",
+                        "door_id": did,
+                        "reason": f"DOOR_{did}_VIEW_SHIFT_TIMEOUT_QUERY_VLM",
+                    }
                 cmd = res.get("cmd") or (0.0, 0.0)
+                door_yaw_v = math.atan2(float(d_xy[1]) - ry, float(d_xy[0]) - rx)
+                if st == "SHIFTING_VIEW_2":
+                    # Shift 0.40 m laterally + rotate 0.45 rad (> Nav2 0.35 rad yaw_goal_tolerance!)
+                    # so Nav2 genuinely moves to a distinct 2nd viewpoint instead of instant no-op SUCCEEDED.
+                    lat_yaw = door_yaw_v + (math.pi / 2.0)
+                    tx = float(staging[0]) + 0.40 * math.cos(lat_yaw)
+                    ty = float(staging[1]) + 0.40 * math.sin(lat_yaw)
+                    if grid_data is not None and grid_width >= 4 and grid_height >= 4 and grid_resolution > 0.0:
+                        tx, ty = pull_goal_into_free_space(
+                            grid_data,
+                            grid_width,
+                            grid_height,
+                            grid_resolution,
+                            grid_origin_xy,
+                            (tx, ty),
+                            (rx, ry),
+                            pullback_m=0.0,
+                            clearance_m=FRONTIER_FREE_CLEARANCE_M,
+                        )
+                    tyaw = wrap_pi(door_yaw_v + 0.45)
+                else:
+                    tx, ty, tyaw = float(staging[0]), float(staging[1]), door_yaw_v
+                self.active_goal_xy = (tx, ty)
+                self.active_goal_yaw = tyaw
+                self.active_goal_kind = "door_view_shift"
+                self.active_goal_sent_mono = float(now_mono)
+                self.nav_busy = True
                 return {
                     "action": "CMD_VEL",
                     "vx": float(cmd[0]),
                     "vyaw": float(cmd[1]),
+                    "target_pose": (tx, ty, tyaw),
                     "reason": str(res.get("reason", f"DOOR_{did}_ALIGN")),
                 }
             if st in ("REQUEST_VLM", "WAITING", "WAITING_VLM"):
@@ -1305,8 +2448,12 @@ class Nav2ExplorerCore:
 # ---------------------------------------------------------------------------
 def _run_ros2_node(args: argparse.Namespace) -> None:
     import rclpy
-    from geometry_msgs.msg import Point, PoseStamped, Twist
+    from geometry_msgs.msg import Point, PoseStamped
     from nav2_msgs.action import NavigateToPose
+    try:
+        from nav2_msgs.srv import ClearEntireCostmap  # type: ignore
+    except Exception:
+        ClearEntireCostmap = None
     from nav_msgs.msg import OccupancyGrid, Odometry
     from rclpy.action import ActionClient
     from rclpy.node import Node
@@ -1330,7 +2477,12 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
             self.core = Nav2ExplorerCore(
                 max_duration_sec=float(args.max_duration_sec),
                 min_battery_soc=float(args.min_battery_soc),
+                mode=str(getattr(args, "mode", "belief")),
+                enable_periodic_vlm_dwell=False,
+                enable_topo_graph=bool(getattr(args, "enable_topo_graph", False)),
+                loop_close_dwell_sec=2.5,
             )
+            self._safety_escape_active: bool = False
             self.opening_tracker = LidarOpeningTracker()
 
             # Sensor caches
@@ -1403,23 +2555,36 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
             self.create_subscription(Imu, "/go2/imu", self._on_imu, sensor_qos)
             self.create_subscription(Odometry, "/go2/odom", self._on_odom, 10)
             self.create_subscription(String, "/go2/vlm/scene", self._on_vlm_scene, 10)
+            self.create_subscription(String, "/go2/safety/status", self._on_safety_status, 10)
             self.create_subscription(String, "/go2/safety/overhead_obstacle", self._on_overhead, 10)
             self.create_subscription(String, "/go2/safety/rear_blocked", self._on_rear_blocked, 10)
             self.create_subscription(String, "/go2/safety/forward_stall", self._on_forward_stall, 10)
             if LowState is not None:
                 self.create_subscription(LowState, "/lf/lowstate", self._on_lowstate, sensor_qos)
 
-            # Publishers & Nav2 ActionClient
+            # Publishers & Nav2 ActionClient (GOALS ONLY — NEVER publishes /cmd_vel!)
             # Note: publish visualization arrow to /go2/explorer/goal_pose (NOT /goal_pose, which
             # bt_navigator subscribes to and would cause duplicate goal preemption!)
             # Mirror all Foxglove markers onto BOTH /go2/explore/markers AND /go2/aruco_markers
             # (the topic displayed by go2_foxglove_layout.json)!
-            self.pub_cmd_vel = self.create_publisher(Twist, "/cmd_vel", 10)
             self.pub_goal_pose = self.create_publisher(PoseStamped, "/go2/explorer/goal_pose", 10)
             self.pub_vlm_cmd = self.create_publisher(String, "/go2/vlm/command", 10)
+            self.pub_pocket_escape = self.create_publisher(String, "/go2/safety/pocket_escape", 10)
+            self._pocket_escape_seq: int = 0
             self.pub_markers = self.create_publisher(MarkerArray, "/go2/explore/markers", 10)
             self.pub_foxglove_markers = self.create_publisher(MarkerArray, "/go2/aruco_markers", 10)
             self.nav_client = ActionClient(self, NavigateToPose, "navigate_to_pose")
+            self.clear_local_cli = (
+                self.create_client(ClearEntireCostmap, "local_costmap/clear_entirely_local_costmap")
+                if ClearEntireCostmap is not None
+                else None
+            )
+            self.clear_global_cli = (
+                self.create_client(ClearEntireCostmap, "global_costmap/clear_entirely_global_costmap")
+                if ClearEntireCostmap is not None
+                else None
+            )
+            self._logged_ready: bool = False
 
             # Main 2 Hz decision loop + 1 Hz Foxglove markers
             self.create_timer(0.5, self._control_tick)
@@ -1478,6 +2643,14 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
             with self._lock:
                 self._odom_pose = (float(msg.pose.pose.position.x), float(msg.pose.pose.position.y), yaw)
 
+        def _on_safety_status(self, msg: String) -> None:
+            try:
+                obj = json.loads(msg.data or "{}")
+                with self._lock:
+                    self._safety_escape_active = bool(obj.get("escape_active", False))
+            except Exception:
+                pass
+
         def _on_overhead(self, msg: String) -> None:
             try:
                 obj = json.loads(msg.data or "{}")
@@ -1525,23 +2698,28 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
                 self._vlm_last_mono = time.monotonic()
                 self._vlm_guidance = obj
 
-        def _get_pose(self) -> Tuple[float, float, float]:
+        def _get_pose(self) -> Tuple[Tuple[float, float, float], bool]:
             try:
                 tf = self.tf_buffer.lookup_transform("map", "base_link", rclpy.time.Time())
                 tr = tf.transform.translation
                 rot = tf.transform.rotation
                 _, _, yaw = quaternion_to_rpy(rot.x, rot.y, rot.z, rot.w)
-                return (float(tr.x), float(tr.y), yaw)
+                return (float(tr.x), float(tr.y), yaw), True
             except Exception:
                 with self._lock:
-                    return self._odom_pose
+                    return self._odom_pose, False
 
-        # ---- Nav2 helpers ----
-        def _publish_zero_cmd(self, count: int = 1) -> None:
-            msg = Twist()
-            for _ in range(max(1, count)):
-                self.pub_cmd_vel.publish(msg)
+        def _clear_both_costmaps(self) -> None:
+            if ClearEntireCostmap is None:
+                return
+            for cli in (self.clear_local_cli, self.clear_global_cli):
+                if cli is not None and cli.service_is_ready():
+                    try:
+                        cli.call_async(ClearEntireCostmap.Request())
+                    except Exception:
+                        pass
 
+        # ---- Nav2 helpers (GOALS + CANCEL ONLY; go2_safety_monitor owns /cmd_vel) ----
         def _cancel_nav(self) -> None:
             if self._nav_goal_handle is not None:
                 try:
@@ -1613,7 +2791,7 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
                     status_str = "ABORTED"
             except Exception:
                 status_str = "ABORTED"
-            pose_now = self._get_pose()
+            pose_now, _ = self._get_pose()
             ev = self.core.on_nav_result(status_str, time.monotonic(), pose_xy=(pose_now[0], pose_now[1]))
             msg = f"[NAV2-RESULT] status={status_str} -> {ev}"
             self.get_logger().info(msg)
@@ -1644,7 +2822,7 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
         # ---- Main 2 Hz control loop ----
         def _control_tick(self) -> None:
             now = time.monotonic()
-            pose = self._get_pose()
+            pose, tf_map_ok = self._get_pose()
 
             with self._lock:
                 grid_data = self._grid_data
@@ -1664,38 +2842,15 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
                 vlm_seq = self._vlm_seq
                 vlm_guidance = dict(self._vlm_guidance)
                 vlm_avail = (now - self._vlm_last_mono) < 25.0 if self._vlm_last_mono > 0 else True
+                safety_escaping = bool(self._safety_escape_active)
 
-            # Execute brief symmetric pull-off step (forward after rear hit; backward after front/glass/overhead/pocket hit)
-            if now < self._escape_until:
-                if not self.args.dry_run:
-                    vx_esc = float(self._escape_vx)
-                    # Guard forward pull-off against front LiDAR obstacle (< 0.55 m)
-                    if vx_esc > 0.0 and scan_ranges is not None and ang_inc != 0.0:
-                        n_r = len(scan_ranges)
-                        mid = int(round((0.0 - ang_min) / max(1e-6, abs(ang_inc))))
-                        hw = max(3, int(round(math.radians(20.0) / max(1e-6, abs(ang_inc)))))
-                        vals = [
-                            float(r)
-                            for r in scan_ranges[max(0, mid - hw) : min(n_r, mid + hw + 1)]
-                            if math.isfinite(float(r)) and float(r) >= 0.15
-                        ]
-                        if vals and min(vals) < 0.55:
-                            vx_esc = 0.0
-                    t = Twist()
-                    t.linear.x = vx_esc
-                    self.pub_cmd_vel.publish(t)
+            # While standalone go2_safety_monitor executes a bounded guarded escape, keep Nav2 cancelled
+            if safety_escaping:
+                self._cancel_nav()
                 return
 
-            # Follow pocket pull-back with a clean in-place turn toward the clearer side
-            if now < self._escape_turn_until:
-                if not self.args.dry_run:
-                    t = Twist()
-                    t.angular.z = float(self._escape_turn_vyaw)
-                    self.pub_cmd_vel.publish(t)
-                return
-
-            # 1) Continuous side-opening detection from live LiDAR -> DeferredDoorQueue
-            if scan_ranges is not None and ang_inc != 0.0:
+            # 1) Continuous side-opening detection from live LiDAR -> DeferredDoorQueue (disabled in baseline mode)
+            if self.core.mode != "baseline" and scan_ranges is not None and ang_inc != 0.0:
                 try:
                     candidates = self.opening_tracker.update(
                         scan_ranges,
@@ -1725,9 +2880,11 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
                 except Exception:
                     pass
 
-            # 2) Periodic map wall-break door detection (catches doors passed while turning)
+            # 2) Periodic map wall-break door detection (DISABLED in baseline mode; GATED in belief mode
+            #    behind live LiDAR doorway gap or nearby VLM door belief to eliminate phantom wall breaks!)
             if (
-                grid_data is not None
+                self.core.mode != "baseline"
+                and grid_data is not None
                 and gw >= 16
                 and gh >= 16
                 and (now - self._last_map_door_scan_mono) >= 2.0
@@ -1750,27 +2907,38 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
                         entered_door_xys=entered_xys,
                     )
                     if map_door and map_door.get("door_xy"):
-                        dxy = map_door["door_xy"]
-                        did = self.core.enqueue_door_candidate(
-                            (float(dxy[0]), float(dxy[1])),
-                            (pose[0], pose[1]),
-                            gap_width_m=float(map_door.get("width_m", 1.0)),
-                            source="map_wall_break",
-                            now_mono=now,
+                        dxy = (float(map_door["door_xy"][0]), float(map_door["door_xy"][1]))
+                        has_belief = self.core._find_door_belief_near(dxy, radius_m=1.80) is not None
+                        live_gap_chk = (
+                            analyze_doorway_gap_from_scan(scan_ranges, ang_min, ang_inc)
+                            if (scan_ranges is not None and ang_inc != 0.0)
+                            else None
                         )
-                        if did is not None:
-                            log_line = (
-                                f"[DOOR-QUEUE] Queued GAP #{did} (map_wall_break) at ({dxy[0]:+.2f}, {dxy[1]:+.2f}) "
-                                f"w={float(map_door.get('width_m', 1.0)):.2f}m"
+                        has_lidar_gap = bool(
+                            live_gap_chk and live_gap_chk.get("gap_found", live_gap_chk.get("has_gap", False))
+                        )
+                        if has_belief or has_lidar_gap:
+                            did = self.core.enqueue_door_candidate(
+                                dxy,
+                                (pose[0], pose[1]),
+                                gap_width_m=float(map_door.get("width_m", 1.0)),
+                                source="map_wall_break",
+                                now_mono=now,
                             )
-                            self.get_logger().info(log_line)
-                            self._write_state_log(log_line)
+                            if did is not None:
+                                log_line = (
+                                    f"[DOOR-QUEUE] Queued GAP #{did} (map_wall_break, gated) at ({dxy[0]:+.2f}, {dxy[1]:+.2f}) "
+                                    f"w={float(map_door.get('width_m', 1.0)):.2f}m"
+                                )
+                                self.get_logger().info(log_line)
+                                self._write_state_log(log_line)
                 except Exception:
                     pass
 
-            # 3) VLM known_open_doors & closed-door re-validation sync
-            if vlm_guidance:
+            # 3) VLM beliefs, loc_conf, known_open_doors & closed-door re-validation sync (skipped in baseline mode)
+            if vlm_guidance and self.core.mode != "baseline":
                 try:
+                    self.core.ingest_vlm_beliefs(vlm_guidance)
                     added_vlm = self.core.ingest_vlm_scene_doors(vlm_guidance, (pose[0], pose[1]), now)
                     for qid in added_vlm:
                         log_line = f"[DOOR-QUEUE] Queued GAP #{qid} (vlm_open_door) from Qwen3-VL scene!"
@@ -1782,8 +2950,17 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
             lidar_pref_bearing = find_far_lidar_unknown_bearing(scan_ranges, ang_min, ang_inc, pose[2])
             parsed_vlm = extract_vlm_guidance(vlm_guidance, time.time()) if vlm_guidance else {}
             pref_bearing = fuse_vlm_lidar_preferred_bearing(lidar_pref_bearing, pose[2], parsed_vlm)
+            door_target_bearing = 0.0
+            if self.core.active_door is not None:
+                ad_xy = self.core.active_door.get("door_xy")
+                if ad_xy is not None and len(ad_xy) >= 2:
+                    door_target_bearing = wrap_pi(
+                        math.atan2(float(ad_xy[1]) - pose[1], float(ad_xy[0]) - pose[0]) - pose[2]
+                    )
             live_door_gap = (
-                analyze_doorway_gap_from_scan(scan_ranges, ang_min, ang_inc)
+                analyze_doorway_gap_from_scan(
+                    scan_ranges, ang_min, ang_inc, target_bearing_rad=door_target_bearing
+                )
                 if (scan_ranges is not None and ang_inc != 0.0)
                 else None
             )
@@ -1827,91 +3004,109 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
                 preferred_lidar_bearing_rad=pref_bearing,
                 vlm_available=vlm_avail,
                 scan_consistency=scan_cons,
+                tf_map_ok=tf_map_ok,
             )
+
+            if self.core._ready and not self._logged_ready and self.core.start_xy is not None:
+                self._logged_ready = True
+                rline = (
+                    f"[READY] start_pose=({self.core.start_xy[0]:+.2f}, {self.core.start_xy[1]:+.2f}, "
+                    f"{math.degrees(pose[2]):+.1f}deg) inside map {gw}x{gh}@{gres:.2f}m "
+                    f"origin=({gorig[0]:+.2f},{gorig[1]:+.2f}) mode={self.core.mode}"
+                )
+                self.get_logger().info(rline)
+                self._write_state_log(rline)
 
             act = str(out.get("action", "IDLE"))
             reason = str(out.get("reason", ""))
 
-            # Execute action
-            if act == "EMERGENCY_STOP":
+            # Execute action (GOALS + CANCEL ONLY — go2_safety_monitor owns /cmd_vel and bounded escapes!)
+            if act in ("EMERGENCY_STOP", "OVERHEAD_ABORT", "REAR_BLOCKED_REPLAN"):
                 self._cancel_nav()
-                self._publish_zero_cmd(3)
-            elif act == "OVERHEAD_ABORT":
+            elif act == "STUCK_POCKET_ESCAPE":
                 self._cancel_nav()
-                self._publish_zero_cmd(2)
-                self._escape_vx = float(out.get("escape_vx", OVERHEAD_BACKUP_VX))
-                self._escape_until = now + OVERHEAD_BACKUP_SEC
+                self._clear_both_costmaps()
+                # Pick clearer LiDAR side (+1 left, -1 right) and hand off 3-phase turn-first escape to go2_safety_monitor
+                pref_dir = 1
+                if scan_ranges is not None and ang_inc != 0.0:
+                    try:
+                        left_d, right_d = [], []
+                        for i, r in enumerate(scan_ranges):
+                            rv = float(r)
+                            if not math.isfinite(rv) or rv < 0.15 or rv > 10.0:
+                                continue
+                            a = wrap_pi(ang_min + i * ang_inc)
+                            if 0.35 <= a <= 1.55:
+                                left_d.append(rv)
+                            elif -1.55 <= a <= -0.35:
+                                right_d.append(rv)
+                        l_med = sorted(left_d)[len(left_d) // 2] if left_d else 0.0
+                        r_med = sorted(right_d)[len(right_d) // 2] if right_d else 0.0
+                        pref_dir = 1 if l_med >= r_med else -1
+                    except Exception:
+                        pref_dir = 1
+                self._pocket_escape_seq += 1
+                pmsg = String()
+                pmsg.data = json.dumps({"seq": self._pocket_escape_seq, "prefer_dir": pref_dir})
+                self.pub_pocket_escape.publish(pmsg)
             elif act in ("GLASS_BUMP_PROVEN", "FRONT_STALL_ESCAPE", "GLASS_BARRIER_STOP"):
                 self._cancel_nav()
-                self._publish_zero_cmd(2)
                 if out.get("mark_closed_door"):
                     payload = {"command": "__mark_closed_door__", **out["mark_closed_door"]}
                     self._trigger_vlm_command(payload)
-                if out.get("escape_vx"):
-                    self._escape_vx = float(out["escape_vx"])
-                    self._escape_until = now + ESCAPE_STEP_SEC
-            elif act == "REAR_BLOCKED_REPLAN":
-                self._cancel_nav()
-                self._publish_zero_cmd(1)
-                if out.get("escape_vx"):
-                    self._escape_vx = float(out["escape_vx"])
-                    self._escape_until = now + ESCAPE_STEP_SEC
-            elif act == "STUCK_POCKET_ESCAPE":
-                self._cancel_nav()
-                self._publish_zero_cmd(2)
-                self._escape_vx = float(out.get("escape_vx", -0.18))
-                self._escape_until = now + ESCAPE_STEP_SEC
-                # Choose clearer left (+0.65) vs right (-0.65) side from live LiDAR
-                turn_sign = 1.0
-                if scan_ranges is not None and ang_inc != 0.0:
-                    left_vals: List[float] = []
-                    right_vals: List[float] = []
-                    for i, r in enumerate(scan_ranges):
-                        rf = float(r)
-                        if not math.isfinite(rf) or rf < 0.15 or rf > 12.0:
-                            continue
-                        a = wrap_pi(ang_min + i * ang_inc)
-                        if 0.35 <= a <= 1.80:
-                            left_vals.append(rf)
-                        elif -1.80 <= a <= -0.35:
-                            right_vals.append(rf)
-                    l_avg = float(np.mean(left_vals)) if left_vals else 0.0
-                    r_avg = float(np.mean(right_vals)) if right_vals else 0.0
-                    turn_sign = 1.0 if l_avg >= r_avg else -1.0
-                self._escape_turn_vyaw = 0.65 * turn_sign
-                self._escape_turn_until = self._escape_until + float(out.get("turn_sec", 1.10))
+                if act in ("GLASS_BUMP_PROVEN", "GLASS_BARRIER_STOP"):
+                    self._clear_both_costmaps()
             elif act == "VLM_KEYFRAME_DWELL":
                 if out.get("cancel_nav"):
                     self._cancel_nav()
-                self._publish_zero_cmd(2)
                 if out.get("request_vlm"):
                     self._trigger_vlm_command("__EXPLORE_SCAN__")
             elif act in ("VLM_HAZARD_HOLD", "VLM_PERSON_YIELD", "CANCEL_NAV"):
                 self._cancel_nav()
-                self._publish_zero_cmd(1)
             elif act == "NAV_TO_POSE":
                 if out.get("mark_open_door"):
                     payload = {"command": "__mark_open_door__", **out["mark_open_door"]}
                     self._trigger_vlm_command(payload)
                 self._send_nav_goal(tuple(out["xy"]), float(out["yaw"]), str(out.get("kind", "frontier")))
             elif act == "CMD_VEL":
-                if not self.args.dry_run:
-                    t = Twist()
-                    t.linear.x = float(out.get("vx", 0.0))
-                    t.angular.z = float(out.get("vyaw", 0.0))
-                    self.pub_cmd_vel.publish(t)
+                # Goals-only explorer: convert DoorVerifyController view-shift/align into a distinct Nav2 pose
+                tp = out.get("target_pose")
+                if tp is not None and len(tp) >= 3:
+                    self._send_nav_goal((float(tp[0]), float(tp[1])), float(tp[2]), "door_view_shift")
+                elif self.core.active_door_staging is not None:
+                    sx, sy, syaw = self.core.active_door_staging
+                    self._send_nav_goal((sx, sy), syaw, "door_view_shift")
             elif act == "REQUEST_VLM":
-                self._publish_zero_cmd(1)
+                self._cancel_nav()
                 self._trigger_vlm_command("__EXPLORE_SCAN__")
+            elif act == "REQUEST_VLM_CHOICE":
+                payload = {
+                    "command": "__rank_frontiers__",
+                    "candidates": out.get("candidates", []),
+                    "explored_summary": out.get("explored_summary", ""),
+                }
+                self._trigger_vlm_command(payload)
             elif act == "DOOR_REJECTED":
                 if out.get("mark_closed_door"):
                     payload = {"command": "__mark_closed_door__", **out["mark_closed_door"]}
                     self._trigger_vlm_command(payload)
+            elif act == "CLEAR_COSTMAPS_AND_RETRY_HOME":
+                self._cancel_nav()
+                self._clear_both_costmaps()
             elif act == "DONE":
                 self._cancel_nav()
-                self._publish_zero_cmd(5)
-                self.get_logger().info(f"[DONE] Autonomous mapping finished: {reason}")
-                self._write_state_log(f"[DONE] {reason}")
+                dist_txt = (
+                    f"{self.core.final_dist_to_home_m:.2f}m"
+                    if self.core.final_dist_to_home_m is not None
+                    else "n/a"
+                )
+                cov_m2 = float(self.core.last_coverage.get("known_free_m2", 0.0))
+                done_line = (
+                    f"[DONE] Autonomous mapping finished: {reason} | "
+                    f"completed_cleanly={self.core.completed_cleanly} | dist_to_home={dist_txt} | cov={cov_m2:.1f}m2"
+                )
+                self.get_logger().info(done_line)
+                self._write_state_log(done_line)
                 self._save_map_if_configured()
                 rclpy.shutdown()
                 return
@@ -1928,12 +3123,15 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
                 bat_txt = f"{battery_soc:.0f}%" if battery_soc is not None else "n/a"
                 elapsed = (now - self.core.start_mono) if self.core.start_mono else 0.0
                 fp_frac = parsed_vlm.get("floor_path_area_frac") if isinstance(parsed_vlm, dict) else None
+                if fp_frac is None and isinstance(vlm_guidance, dict) and isinstance(vlm_guidance.get("floor_path"), dict):
+                    fp_frac = vlm_guidance["floor_path"].get("area_frac")
                 fp_txt = f"{float(fp_frac) * 100.0:.0f}%" if isinstance(fp_frac, (int, float)) else "--"
                 lm_n = int((vlm_guidance or {}).get("num_landmarks", 0)) if isinstance(vlm_guidance, dict) else 0
+                cov_m2 = float(self.core.last_coverage.get("known_free_m2", 0.0))
                 line = (
                     f"[NAV2] +{int(elapsed//60):02d}:{int(elapsed%60):02d} | state={self.core.state}"
                     f"{('/' + self.core.door_substate) if self.core.door_substate else ''} "
-                    f"| act={act} | goal={g_txt} | T={len(self.core.visited_targets)} "
+                    f"| act={act} | goal={g_txt} | cov={cov_m2:.1f}m2 | T={len(self.core.visited_targets)} "
                     f"| doors_q={self.core.door_queue.pending_count()} | vlm=fp:{fp_txt}/lm:{lm_n} "
                     f"| bat={bat_txt} | {reason}"
                 )
@@ -1964,7 +3162,7 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
         def _publish_markers(self) -> None:
             ma = MarkerArray()
             now_msg = self.get_clock().now().to_msg()
-            pose = self._get_pose()
+            pose, tf_map_ok = self._get_pose()
 
             # 1. Cyan T1..Tk visited target discs + floating labels (exact Foxglove namespaces)
             for idx, (tx, ty) in enumerate(self.core.visited_targets[-50:], start=1):
@@ -2156,9 +3354,8 @@ def _run_ros2_node(args: argparse.Namespace) -> None:
 
         def shutdown_safely(self) -> None:
             self._cancel_nav()
-            self._publish_zero_cmd(5)
             self._write_summary()
-            self._write_state_log("=== SESSION SHUTDOWN (safe zero /cmd_vel) ===")
+            self._write_state_log("=== SESSION SHUTDOWN (Nav2 canceled; safety monitor zeros /cmd_vel) ===")
             try:
                 self._state_log_fp.close()
             except Exception:
@@ -2206,6 +3403,31 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=str,
         default="",
         help="If set, automatically runs scripts/save_go2_map.sh <name> on completion or Ctrl+C.",
+    )
+    p.add_argument(
+        "--mode",
+        choices=("baseline", "belief", "vlm_chooser"),
+        default="belief",
+        help="Exploration mode: 'baseline' (pure SLAM+Nav2), 'belief' (Level 1-3 belief+disagreement), or 'vlm_chooser' (+safe VLM candidate ranking).",
+    )
+    p.add_argument(
+        "--enable-topo-graph",
+        dest="enable_topo_graph",
+        action="store_true",
+        default=False,
+        help="Enable online TopologicalBeliefGraph (walked-waypoint multi-hop RETURN_HOME, portal hysteresis rerouting, VoI inspection, plateau deferral).",
+    )
+    p.add_argument(
+        "--no-topo-graph",
+        dest="enable_topo_graph",
+        action="store_false",
+        help="Disable TopologicalBeliefGraph (default for unconfounded baseline/belief arms).",
+    )
+    p.add_argument(
+        "--params-file",
+        type=str,
+        default=str(REPO_ROOT / "ros2_rviz" / "go2_explorer_params.yaml"),
+        help="Path to YAML parameter file for explorer & belief thresholds.",
     )
     p.add_argument(
         "--dry-run",

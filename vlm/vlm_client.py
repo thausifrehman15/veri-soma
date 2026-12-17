@@ -677,3 +677,65 @@ def create_vlm_client(config: VLMConfig, post_fn: Optional[Callable[..., Any]] =
     if b in ("openai", "openai_compat", "vllm"):
         return OpenAICompatVLMClient(config, post_fn=post_fn)
     return OllamaVLMClient(config, post_fn=post_fn)
+
+
+FRONTIER_CHOOSER_SYSTEM_PROMPT = (
+    "You are a high-level exploration advisor for an indoor mobile robot. "
+    "All candidate goals are ALREADY verified safe and reachable by LiDAR + Nav2. "
+    "Choose the single candidate most likely to lead to unexplored rooms, corridors, or alcoves. "
+    "Return ONLY valid JSON: {\"choice\": <int candidate id>, \"reason\": \"<short phrase>\", \"confidence\": <0.0..1.0>}."
+)
+
+
+def rank_frontier_candidates(
+    client: BaseVLMClient,
+    image: Optional[Union[np.ndarray, bytes, bytearray]],
+    candidates: Sequence[Dict[str, Any]],
+    explored_summary: str = "",
+) -> Dict[str, Any]:
+    """Safely ask the VLM to choose among pre-verified reachable frontier candidates.
+
+    A failed, timed-out, or malformed VLM reply always degrades cleanly to confidence=0.0
+    and can never cause a collision or block navigation.
+    """
+    valid_ids = {int(c["id"]) for c in candidates if isinstance(c, dict) and "id" in c}
+    if not valid_ids:
+        return {"choice": 0, "reason": "no_candidates", "confidence": 0.0, "ok": False}
+
+    compact_cands = []
+    for c in candidates:
+        if not isinstance(c, dict) or "id" not in c:
+            continue
+        compact_cands.append(
+            {
+                "id": int(c["id"]),
+                "bearing_deg": round(float(c.get("bearing_deg", 0.0)), 1),
+                "dist_m": round(float(c.get("dist_m", 0.0)), 1),
+                "info_gain": round(float(c.get("info_gain", 0.0)), 2),
+                "desc": str(c.get("desc", "")),
+            }
+        )
+    user_prompt = (
+        f"CANDIDATES_JSON: {json.dumps(compact_cands, separators=(',', ':'))}\n"
+        f"EXPLORED: {explored_summary or 'indoor floorplan in progress'}\n"
+        "TASK: Which candidate id is most likely to lead to unexplored space? Return JSON {choice, reason, confidence}."
+    )
+    try:
+        resp = client.query(image, FRONTIER_CHOOSER_SYSTEM_PROMPT, user_prompt, expect_json=True)
+    except Exception as exc:
+        return {"choice": 0, "reason": f"error:{exc}", "confidence": 0.0, "ok": False}
+
+    if not resp.ok or not isinstance(resp.parsed, dict):
+        return {"choice": 0, "reason": resp.error or "invalid_vlm_response", "confidence": 0.0, "ok": False}
+
+    try:
+        choice_id = int(resp.parsed.get("choice", 0))
+        conf = max(0.0, min(1.0, float(resp.parsed.get("confidence", 0.0))))
+        reason = str(resp.parsed.get("reason", ""))[:120]
+    except (TypeError, ValueError):
+        return {"choice": 0, "reason": "parse_error", "confidence": 0.0, "ok": False}
+
+    if choice_id not in valid_ids:
+        return {"choice": 0, "reason": f"invalid_choice_{choice_id}", "confidence": 0.0, "ok": False}
+
+    return {"choice": choice_id, "reason": reason, "confidence": round(conf, 3), "ok": True}

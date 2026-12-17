@@ -732,6 +732,146 @@ class CrossModalDisagreementEngine:
             reasons=reasons,
         )
 
+    def evaluate_door_belief(
+        self,
+        belief: Any,
+        loc_conf: float,
+        *,
+        lidar_sees_gap: Optional[bool] = None,
+        vlm_state: Optional[str] = None,
+        loc_conf_min: float = 0.50,
+        p_glass_wall_thresh: float = 0.60,
+        p_open_enter_thresh: float = 0.80,
+        p_open_skip_thresh: float = 0.20,
+        min_obs_enter: int = 2,
+        min_obs_skip: int = 2,
+    ) -> "DoorDecision":
+        """Level 3 disagreement-aware door decision rule.
+
+        Combines persistent DoorBelief (p_open, p_glass, n_obs), localization confidence,
+        and live LiDAR-vs-VLM disagreement into an explicit navigation/information-gathering action.
+        """
+        lc = max(0.0, min(1.0, float(loc_conf)))
+        p_open = float(getattr(belief, "p_open", 0.5))
+        p_glass = float(getattr(belief, "p_glass", 0.2))
+        n_obs = int(getattr(belief, "n_obs", 0))
+        n_vlm_obs = int(getattr(belief, "n_vlm_obs", 0))
+        eff_gap = lidar_sees_gap if lidar_sees_gap is not None else getattr(belief, "last_lidar_sees_gap", None)
+        eff_vlm = (vlm_state if vlm_state is not None else str(getattr(belief, "last_vlm_state", ""))).strip().lower()
+
+        # 1. Localization drift lowers trust in everything built on top
+        if lc < float(loc_conf_min):
+            return DoorDecision(
+                action="RELOCALIZE_FIRST",
+                conflict_type="loc_low",
+                reason=f"loc_conf={lc:.2f} < {loc_conf_min:.2f}; relocalize before door decision",
+                p_open=p_open,
+                p_glass=p_glass,
+                n_obs=n_obs,
+                loc_conf=lc,
+            )
+
+        # 2. Glass door: LiDAR is fooled by glass -> require >= 2 observations before sealing as wall!
+        if p_glass > float(p_glass_wall_thresh):
+            eff_glass_obs = n_vlm_obs if n_vlm_obs > 0 else n_obs
+            ctype = "lidar_fooled_by_glass" if eff_gap is True else "none"
+            if eff_glass_obs >= 2:
+                return DoorDecision(
+                    action="TREAT_AS_WALL",
+                    conflict_type=ctype,
+                    reason=f"p_glass={p_glass:.2f} > {p_glass_wall_thresh:.2f} (n_obs={n_obs}); treat as virtual wall",
+                    p_open=p_open,
+                    p_glass=p_glass,
+                    n_obs=n_obs,
+                    loc_conf=lc,
+                )
+            return DoorDecision(
+                action="GET_ANOTHER_VIEW",
+                conflict_type="single_frame_glass_suspect",
+                reason=f"p_glass={p_glass:.2f} > {p_glass_wall_thresh:.2f} on 1 frame; verify with 2nd view",
+                p_open=p_open,
+                p_glass=p_glass,
+                n_obs=n_obs,
+                loc_conf=lc,
+            )
+
+        # 3. Direct conflict: LiDAR sees solid wall while VLM claims open door -> re-observe!
+        if eff_gap is False and eff_vlm in ("open", "open_door"):
+            return DoorDecision(
+                action="GET_ANOTHER_VIEW",
+                conflict_type="wall_vs_open_vlm",
+                reason=f"LiDAR wall conflicts with VLM 'open' (p_open={p_open:.2f}); gather another view",
+                p_open=p_open,
+                p_glass=p_glass,
+                n_obs=n_obs,
+                loc_conf=lc,
+            )
+
+        # 4. Confident open door with multi-observation support
+        if p_open > float(p_open_enter_thresh) and n_obs >= int(min_obs_enter):
+            return DoorDecision(
+                action="ENTER",
+                conflict_type="none",
+                reason=f"p_open={p_open:.2f} > {p_open_enter_thresh:.2f} (n_obs={n_obs}); enter doorway",
+                p_open=p_open,
+                p_glass=p_glass,
+                n_obs=n_obs,
+                loc_conf=lc,
+            )
+
+        # 5. Confident closed door with multi-observation support
+        if p_open < float(p_open_skip_thresh) and n_obs >= int(min_obs_skip):
+            return DoorDecision(
+                action="SKIP",
+                conflict_type="none",
+                reason=f"p_open={p_open:.2f} < {p_open_skip_thresh:.2f} (n_obs={n_obs}); skip closed door",
+                p_open=p_open,
+                p_glass=p_glass,
+                n_obs=n_obs,
+                loc_conf=lc,
+            )
+
+        # 6. LiDAR sees free gap while VLM is silent -> approach slowly to gather visual evidence
+        if eff_gap is True and not eff_vlm and n_vlm_obs == 0:
+            return DoorDecision(
+                action="APPROACH_SLOWLY",
+                conflict_type="lidar_only_silent_vlm",
+                reason=f"LiDAR gap with silent VLM (p_open={p_open:.2f}, n_obs={n_obs}); approach slowly",
+                p_open=p_open,
+                p_glass=p_glass,
+                n_obs=n_obs,
+                loc_conf=lc,
+            )
+
+        # 7. Default on uncertainty: actively gather another view instead of guessing
+        return DoorDecision(
+            action="GET_ANOTHER_VIEW",
+            conflict_type="uncertain",
+            reason=f"Uncertain door belief (p_open={p_open:.2f}, p_glass={p_glass:.2f}, n_obs={n_obs}); gather evidence",
+            p_open=p_open,
+            p_glass=p_glass,
+            n_obs=n_obs,
+            loc_conf=lc,
+        )
+
+
+@dataclass
+class DoorDecision:
+    """Structured Level 3 door action emitted by CrossModalDisagreementEngine.evaluate_door_belief."""
+
+    action: str
+    conflict_type: str
+    reason: str
+    p_open: float
+    p_glass: float
+    n_obs: int
+    loc_conf: float
+
+
+def decide_door(belief: Any, loc_conf: float, **kwargs: Any) -> DoorDecision:
+    """Module-level convenience wrapper around CrossModalDisagreementEngine.evaluate_door_belief."""
+    return CrossModalDisagreementEngine().evaluate_door_belief(belief, loc_conf, **kwargs)
+
 
 def build_multimodal_prompt_context(
     imu: IMUStatus,

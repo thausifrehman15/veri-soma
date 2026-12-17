@@ -978,15 +978,18 @@ def fuse_lidar_vlm_occupancy_grid(
     hazard_zones: Sequence[Dict[str, Any]],
     pathways: Optional[Sequence[Dict[str, Any]]] = None,
     virtual_walls: Optional[Sequence[Dict[str, Any]]] = None,
+    paint_furniture: bool = False,
+    traversed_xy: Optional[Sequence[Tuple[float, float]]] = None,
 ) -> Tuple[List[int], Dict[str, int]]:
-    """Fuse 2D LiDAR SLAM OccupancyGrid with VLM-verified semantic structure (doors, furniture, glass/hazards).
+    """Fuse 2D LiDAR SLAM OccupancyGrid with VLM-verified non-LiDAR barriers (glass/closed doors, hazards).
 
     Output-only layer (/go2/fused_map); never fed back into SLAM /scan input.
     - Unknown floor speckles along confirmed LiDAR+VLM pathways -> free (0), never erasing solid walls.
-    - Solid static furniture (tables/desks/sofas/cabinets) -> occupied (90), plus enclosed-pocket-only masking.
     - Closed doors & glass_suspect / GLASS_CLOSED doors -> solid virtual-wall barrier (100).
     - Open doors (non-glass_suspect) -> navigable doorway gap (0) across threshold.
     - VLM hazards (glass walls, wet floor, cable clutter, drop-offs) -> occupied (95).
+    - Static furniture (tables/chairs/sofas/cabinets) stays in SemanticMapStore (/go2/vlm/markers)
+      and is NOT painted into /go2/fused_map unless paint_furniture=True (legacy compatibility).
     """
     stats = {
         "pathways_cleared": 0,
@@ -1033,17 +1036,24 @@ def fuse_lidar_vlm_occupancy_grid(
         glass_suspect = bool(lm.get("glass_suspect", False))
 
         if cat == "door":
-            app = lm.get("approach_xy") or [px - 1.0, py]
+            app = lm.get("approach_xy")
+            if not app or len(app) < 2:
+                ap_pose = lm.get("approach_pose")
+                if isinstance(ap_pose, dict) and "x" in ap_pose and "y" in ap_pose:
+                    app = [ap_pose["x"], ap_pose["y"]]
+                else:
+                    app = [px - 1.0, py]
             vx, vy = px - float(app[0]), py - float(app[1])
             vn = math.hypot(vx, vy)
             ux, uy = (vx / vn, vy / vn) if vn > 1e-3 else (1.0, 0.0)
             tx, ty = -uy, ux  # Tangent across the doorway width
-            if glass_suspect or st != "open" or (lbl == "glass_door" and st != "open"):
+            if st != "open":
                 is_glass = bool(glass_suspect or lbl == "glass_door")
                 if is_glass:
-                    # Wide, thick lethal virtual wall (2.2 m wide x 0.36 m thick) so Nav2 cannot sneak around glass edges
-                    half_span = max(1.10, 0.5 * float(lm.get("width_m", 2.20) or 2.20))
-                    wall_thick = 0.18
+                    # Doorway-width lethal virtual wall (~1.10 m wide x 0.28 m thick) so a side glass door
+                    # seals the doorway itself without sealing an adjacent hallway Go2 must walk through!
+                    half_span = max(0.50, min(0.70, 0.5 * float(lm.get("width_m", 1.10) or 1.10)))
+                    wall_thick = 0.14
                 else:
                     half_span = max(0.45, min(0.85, 0.5 * float(lm.get("width_m", 0.95) or 0.95)))
                     wall_thick = 0.14
@@ -1058,7 +1068,7 @@ def fuse_lidar_vlm_occupancy_grid(
                 p1 = (px + 0.42 * ux, py + 0.42 * uy)
                 _paint_grid_segment(grid, ox, oy, resolution, p0, p1, 0.34, 0)
                 stats["open_doors_carved"] += 1
-        elif lbl in furniture_radii:
+        elif paint_furniture and lbl in furniture_radii:
             rad = furniture_radii[lbl]
             _paint_grid_disc(grid, ox, oy, resolution, px, py, rad, int(furniture_occ_val.get(lbl, 90)))
             rc = int(math.floor((px - ox) / resolution))
@@ -1082,7 +1092,7 @@ def fuse_lidar_vlm_occupancy_grid(
         px, py = float(cxy[0]), float(cxy[1])
         nyaw = float(vw.get("normal_yaw", 0.0) or 0.0)
         tx, ty = -math.sin(nyaw), math.cos(nyaw)
-        half_span = max(0.45, min(0.90, 0.5 * float(vw.get("width_m", 0.90) or 0.90)))
+        half_span = max(0.45, min(1.10, 0.5 * float(vw.get("width_m", 0.90) or 0.90)))
         _paint_grid_segment(grid, ox, oy, resolution, (px - half_span * tx, py - half_span * ty), (px + half_span * tx, py + half_span * ty), 0.12, 100)
         stats["virtual_walls_stamped"] += 1
 
@@ -1098,4 +1108,68 @@ def fuse_lidar_vlm_occupancy_grid(
         _paint_grid_disc(grid, ox, oy, resolution, float(cxy[0]), float(cxy[1]), rad, 95)
         stats["hazards_painted"] += 1
 
+    # 4. Never allow VLM virtual walls/hazards to seal cells Go2 has already physically traversed!
+    if traversed_xy:
+        src_grid = np.asarray(grid_data[: width * height], dtype=np.int8).reshape((height, width))
+        rad_cells = max(1, int(math.ceil(0.38 / resolution)))
+        for tx, ty in traversed_xy:
+            rc = int(math.floor((float(tx) - ox) / resolution))
+            rr = int(math.floor((float(ty) - oy) / resolution))
+            for yy in range(max(0, rr - rad_cells), min(height, rr + rad_cells + 1)):
+                for xx in range(max(0, rc - rad_cells), min(width, rc + rad_cells + 1)):
+                    if (xx - rc) ** 2 + (yy - rr) ** 2 <= rad_cells * rad_cells:
+                        # Preserve true raw SLAM walls (>= 80), clear only VLM-stamped barriers on traversed path
+                        if int(src_grid[yy, xx]) < 80 and int(grid[yy, xx]) >= 50:
+                            grid[yy, xx] = 0
+
     return grid.ravel().tolist(), stats
+
+
+def clear_robot_footprint_on_fused_grid(
+    fused_data: List[int],
+    src_data: Sequence[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin_xy: Tuple[float, float],
+    robot_xy: Tuple[float, float],
+    *,
+    inner_radius_m: float = 0.22,
+    outer_radius_m: float = 0.32,
+) -> int:
+    """Keep Go2's live physical footprint passable on output-only /go2/fused_map (never fed back to SLAM).
+
+    - Within ``inner_radius_m`` (0.22 m, strictly inside Go2's 0.70x0.31 m torso and below SLAM's
+      0.25 m min_laser_range): always clear stray raw noise pixels (even src_data >= 80) so a
+      single un-raytraceable speckle under Go2's belly can never lock Nav2 in lethal space.
+    - Between ``inner_radius_m`` and ``outer_radius_m`` (0.32 m): clear only VLM-stamped cells
+      while preserving true solid raw SLAM walls (src_data >= 80) beside Go2's shoulders.
+    """
+    if width <= 0 or height <= 0 or resolution <= 0.0 or len(fused_data) < width * height:
+        return 0
+    ox_m, oy_m = float(origin_xy[0]), float(origin_xy[1])
+    r_x, r_y = float(robot_xy[0]), float(robot_xy[1])
+    rc = int(math.floor((r_x - ox_m) / resolution))
+    rr = int(math.floor((r_y - oy_m) / resolution))
+    rad_outer = max(1, int(math.ceil(float(outer_radius_m) / resolution)))
+    inner_r2 = float(inner_radius_m) ** 2
+    outer_r2 = float(outer_radius_m) ** 2
+    cleared = 0
+    for yy in range(max(0, rr - rad_outer), min(height, rr + rad_outer + 1)):
+        wy = oy_m + (yy + 0.5) * resolution
+        dy2 = (wy - r_y) ** 2
+        row_off = yy * width
+        for xx in range(max(0, rc - rad_outer), min(width, rc + rad_outer + 1)):
+            wx = ox_m + (xx + 0.5) * resolution
+            d2 = (wx - r_x) ** 2 + dy2
+            if d2 > outer_r2:
+                continue
+            idx = row_off + xx
+            if d2 <= inner_r2:
+                if int(fused_data[idx]) != 0:
+                    fused_data[idx] = 0
+                    cleared += 1
+            elif int(src_data[idx]) < 80 and int(fused_data[idx]) >= 50:
+                fused_data[idx] = 0
+                cleared += 1
+    return cleared

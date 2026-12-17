@@ -72,7 +72,7 @@ flowchart TB
    - **CPU GrabCut Main Irregular Floor Region**: Refines VLM's floor ROI at 320 px width via 2-iteration GrabCut + morphological opening + largest connected component (`>= 4%` image area), preserving interior obstacle holes and rendering translucent cyan contours in both the `:18765` Web UI and Foxglove HUD (`/go2/vlm/annotated_image/compressed`).
    - **Per-Box Streaming, Static-Scene Gating & Same-Frame Q&A**: Streams each completed box progressively, pauses redundant GPU inference when consecutive camera frames are unchanged (`StaticInferenceGate`), and supports zero-extra-GPU same-frame location chat in `live_vlm/go2_fast_preview.py`.
 5. **VERI-SOMA: Physically Verified LiDAR + VLM Fused Mapping, Straight Pathways & Calibrated Oversight** (`vlm/`, `ros2_rviz/go2_vlm_node.py`):
-   - **Cooperative LiDAR + VLM Occupancy Map (`/go2/fused_map`)**: Subscribes to `slam_toolbox`'s `/map` and publishes a live latched `/go2/fused_map` (`OccupancyGrid`) that bakes VLM semantics directly into the occupancy grid — painting solid table/desk/sofa footprints (solving low-LiDAR under-table blind spots), sealing `closed` doors and LiDAR-invisible `glass_door` / `glass_barrier` / `wet_floor` hazards, carving navigable gaps through `open` doors, and clearing unknown floor speckles along confirmed pathways without erasing real walls.
+   - **Cooperative LiDAR + VLM Occupancy Map (`/go2/fused_map`)**: Subscribes to `slam_toolbox`'s `/map` and publishes a live latched `/go2/fused_map` (`OccupancyGrid`) that seals verified `closed` doors and LiDAR-invisible `glass_door` (`p_glass > 0.60`) / `glass_barrier` / `wet_floor` hazards, carves navigable gaps through `open` doors, and clears unknown floor speckles along confirmed pathways without erasing real walls. Static furniture (`table`, `chair`, `desk`, `sofa`, `cabinet`) stays in `SemanticMapStore` (`/go2/vlm/markers` and `maps/semantic_map.yaml`, queried directly by `"go to the table"` / `"find person"`) and is **not** painted into `/go2/fused_map`.
    - **Two-Tier Static vs. Temporary Boxes & Bold Open/Closed Doors**: Permanent **static** fixtures (`table`, `desk`, `cabinet`, `sofa`, bold green `DOOR: OPEN` / red `DOOR: CLOSED` eye-level panels) persist in `maps/semantic_map.yaml`, movable **temporary** items (`chair`, `stool`, `trash_bin`, `plant`) auto-expire after `--temp-ttl-sec 120`, and **dynamic** `person` detections render as non-box magenta pin markers (`25 s` TTL).
    - **4-Stage Anti-Hallucination, Symmetric Door Re-Classification & `glass_suspect` Tracking**: Verifies VLM objects against 2D LiDAR rays (`verify_and_filter_vlm_objects`, up to `5.5 m` with `±24°` doorframe checks for grounded `Qwen3-VL-2B` doors). 2D LiDAR **never** promotes `VLM=closed` into `open` (`resolve_door_open_state`): doors where VLM says `closed` while LiDAR shoots deep between jambs are flagged `glass_suspect: True` and kept `closed`. Both `closed ↔ open` flips are governed symmetrically in `vlm/semantic_map.py` by distance-weighted `state_confidence` (`1.0` `<1.5 m`, `0.65` `1.5–3.0 m`, `0.35` `>3.0 m`), distinct-pose (`>= 0.40 m`) consecutive streaks, and `180 s` staleness decay (`glass_suspect` immune; `cpu_joined_handle_pair_rule` / `glass_door(closed)` flip immediately). Also extracts 64-D visual descriptors for online revisit loop closure (`vlm/visual_align.py`) and straightens tilted corridors onto Manhattan axes (`scripts/align_slam_map.py`).
    - **IMU Motion-Blur & Tilt Gating + Body-to-Mind Loop**: Blocks motion-blurred frames during rapid yaw turns (`|gyro_z| > 0.35 rad/s`), enforces hard `SAFE_HOLD` on unsafe tilt (`>= 22°`), stamps *felt* IMU floor slip (`slippery_floor`) and *LiDAR-invisible* VLM hazards into `maps/semantic_map.yaml`, and emits **Modality Attribution Situation Cards** (`/go2/vlm/situation_card`).
@@ -100,20 +100,28 @@ veri-soma/
 │   └── assets/joined_handles/       # SHA256-verified joined double-door handle reference templates & profile.json
 ├── vlm/                             # VERI-SOMA core package (ROS-independent & unit-tested)
 │   ├── vlm_client.py                # Pluggable Qwen3-VL client (llama_cpp | ollama | openai | mock)
-│   ├── sensor_context.py            # IMU stability, AMCL/LiDAR uncertainty, disagreement & projection
+│   ├── belief_state.py              # Bayesian log-odds DoorBelief, ObjectBelief & BeliefStore (Level 2)
+│   ├── exploration_core.py          # Pure-Python FrontierBlacklist, DoorVerifyController, DeferredDoorQueue & Dijkstra frontiers
+│   ├── sensor_context.py            # IMU stability, AMCL/LiDAR uncertainty, disagreement action table & LiDAR projection
 │   ├── semantic_map.py              # Metric-Semantic-Hazard world model, ordinal NL goals & /go2/fused_map builder
 │   ├── visual_align.py              # 64-D visual loop closure monitor & SE(2) / Manhattan map alignment
 │   └── cogfuse_model.py             # PyTorch CogFuseWorldModel + OversightPolicyNet + SafetyShield
 ├── ros2_rviz/
-│   ├── go2_rviz_bridge.py           # ROS 2 Humble bridge (LiDAR, camera, /go2/imu, /go2/odom, self-loc)
-│   ├── go2_vlm_node.py              # VERI-SOMA ROS 2 cognitive agent, /go2/fused_map & Qwen3-VL HUD node
-│   ├── go2_vlm_explorer.py          # Brisk VLM-guided autonomous office & corridor-loop mapping controller
+│   ├── go2_rviz_bridge.py           # ROS 2 Humble bridge (LiDAR, camera, /go2/imu, /go2/odom, 3D overhead & stall guards)
+│   ├── go2_safety_monitor.py        # Standalone 10 Hz safety monitor (0.5s /cmd_vel_nav deadman, sole /cmd_vel publisher)
+│   ├── launch_nav2_gated.py         # Nav2 launch wrapper routing velocity_smoother & behavior_server -> /cmd_vel_nav
+│   ├── go2_vlm_node.py              # VERI-SOMA ROS 2 async VLM, BeliefStore, /go2/fused_map & Qwen3-VL HUD node
+│   ├── go2_nav2_explorer.py         # Goals-only 3-state Nav2 explorer (--mode baseline|belief|vlm_chooser)
+│   ├── go2_explorer_params.yaml     # Centralized safety monitor, belief reasoner & frontier explorer parameters
 │   ├── ekf_go2_params.yaml          # robot_localization 2D EKF config (--ekf)
 │   ├── slam_toolbox_params.yaml     # Online async 2D SLAM config
+│   ├── nav2_go2_slam_params.yaml    # Live-SLAM Nav2 NavfnPlanner (A*) + RPP + 0.45 m inflation config
 │   ├── nav2_go2_params.yaml         # AMCL + Regulated Pure Pursuit + Back-up-first BT config
 │   ├── global_localizer.py          # Fast 2D Gaussian distance-field global scan matcher
 │   ├── aruco_docking.py             # 3-axis holonomic ArUco docking controller
 │   └── go2_robot.urdf               # 12-DOF Go2 URDF (base_link, utlidar_lidar, front_camera, imu_link)
+├── legacy/
+│   └── go2_vlm_explorer.py          # Archived reactive VLM explorer (kept for --reactive fallback)
 ├── models/                          # Pinned Qwen3-VL-2B (Q8_0 / Q4_K_M) & 4B GGUF + FP16 mmproj SHA256 manifest
 ├── runtime/                         # Onboard CUDA llama.cpp (`48ac7369`) runtime layout & server config
 ├── data_collection/                 # Standalone SDK raw JPEG / MJPEG lab dataset capture
@@ -183,10 +191,14 @@ bash live_vlm/run_qwen3_compact.sh
 Open 4 terminals on the Go2 Jetson Orin NX (in `/home/unitree/go2_slam_vlm`). All commands below are single-line copy-pasteable:
 
 ```bash
-# One-Command Drop-Anywhere Field Launch (starts SLAM + EKF + Foxglove, Qwen3-VL /go2/fused_map, Live-SLAM Nav2, and clean 3-state Nav2 Explorer with unlimited duration until floor is mapped or Ctrl+C, <5% battery return, and auto-save to maps/<site_name>):
+# One-Command Drop-Anywhere Field Launch (starts SLAM + EKF + Foxglove, async Qwen3-VL + BeliefStore, Standalone Safety Monitor, Gated Nav2 -> /cmd_vel_nav, and Goals-Only Explorer):
 cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh new_site --dry-run
 cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh new_site
-# Optional fallback to legacy reactive explorer:
+# 3-Way Ablation Modes (baseline vs belief vs Phase 5 safe VLM-as-Chooser):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh eval_baseline --mode baseline
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh eval_belief --mode belief
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh eval_chooser --mode vlm_chooser
+# Optional fallback to archived legacy reactive explorer:
 cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh new_site --reactive
 
 # OR Multi-Terminal Launch:
@@ -206,13 +218,54 @@ cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_auto_map.sh
 # OR Terminal 3B (Optional 'legacy' immediate doorway entry mode):
 cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_auto_map.sh --explore-strategy legacy --furn-block-front-m 1.10
 
-# Terminal 4 (When finished mapping): Save raw + LiDAR/VLM fused maps, archive run logs, and snap tilted corridors to Manhattan axes
+# Terminal 4 (When finished mapping): Save raw + LiDAR/VLM fused maps, archive run logs, snap tilted corridors to Manhattan axes, and evaluate map quality offline against ground truth
 cd /home/unitree/go2_slam_vlm && ./scripts/save_go2_map.sh office enP8p1s0
 cd /home/unitree/go2_slam_vlm && python3 scripts/align_slam_map.py --map-yaml maps/office.yaml --semantic-yaml maps/semantic_map.yaml --in-place
+cd /home/unitree/go2_slam_vlm && python3 scripts/eval_map_against_gt.py --gt maps/lab_corridor.yaml --maps maps/test_baseline2.yaml maps/test_belief.yaml --out-dir logs/map_eval
+cd /home/unitree/go2_slam_vlm && python3 scripts/generate_paper_metrics.py --gt maps/lab_corridor.yaml --out-dir logs/paper_metrics
 ```
 - **Foxglove Studio**: Connect to `ws://<GO2_IP>:8766` (or `ws://127.0.0.1:8766` over SSH port forward) and import `ros2_rviz/go2_foxglove_layout.json` (`Layout -> Import from file`). The 3D panel displays `/go2/fused_map` (SLAM + VLM furniture/glass virtual walls, with raw `/map` off by default to avoid Z-fighting), `/go2/vlm/markers` (3D tables, chairs, doors, pathways, `[MEETING ROOM]`, and live cyan `vlm_floor_path` direction arrow), `/go2/explore/markers` (`T1..TN` discs, gold `EXPLORE GOAL`, `GAP #n` pins), and `/go2/explorer/goal_pose`; the HUD Image panel displays `/go2/vlm/annotated_image/compressed` (2D boxes + cyan `floor_path` polygon over reliable QoS). During autonomous Nav2 mapping, Go2 pauses briefly (`<= 6.5 s`, 1 crisp stationary Qwen3-VL frame) on frontier arrivals / every `6 m` and prints live `vlm=fp:..%/lm:..` sensor-fusion telemetry on every `[NAV2]` line.
 - **Saved Outputs**: ArUco stations save to `maps/stations.yaml`, verified Qwen3-VL landmarks/doors/hazards save to `maps/semantic_map.yaml`, and `save_go2_map.sh` exports `maps/office.{pgm,yaml}`, `maps/office_fused.{pgm,yaml}`, plus a timestamped run archive under `logs/saved_runs/<YYYYMMDD_HHMMSS>_office/` (`vlm_events.jsonl`, `lidar_imu_metrics.jsonl`, `explorer_events.jsonl`, `metrics_summary.{json,md}`). Unsaved/aborted runs stay ephemeral in `/tmp/go2_active_run_logs` and are discarded automatically on the next `--reset-map` / `--auto-map` run.
-- **Safety Stop**: Press `Ctrl+C` in Terminal 3 at any time; `go2_vlm_explorer.py` immediately sends zero `/cmd_vel` before exiting.
+- **Safety Stop**: Press `Ctrl+C` at any time; `go2_nav2_explorer.py` cancels Nav2, `go2_safety_monitor.py` (sole `/cmd_vel` publisher with `0.5 s` deadman timeout) zeros `/cmd_vel`, and `launch_go2_autonomous_site.sh` cleanly shuts down all processes.
+
+---
+
+### 1b. Autonomous 4-Arm Ablation Data Collection & All-in-One Paper Metrics
+
+Run one trial at a time (repeat `t1`, `t2`, `t3` from the same 3 open start poses for 95% CIs). Each command automatically saves `maps/<run_name>.{pgm,yaml}` and archives telemetry to `logs/saved_runs/<timestamp>_<run_name>/` upon completion or `Ctrl+C`:
+
+```bash
+# 1. Baseline (pure SLAM + Nav2 + safety monitor, no VLM beliefs or topological graph):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh eval_baseline_t1 --mode baseline
+
+# 2. Belief + Disagreement (async Qwen3-VL + Bayesian DoorBelief + CrossModalDisagreementEngine):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh eval_belief_t1 --mode belief
+
+# 3. Belief + Topological Belief Graph (+ walked-waypoint multi-hop RETURN_HOME, portal hysteresis rerouting, entropy VoI, plateau deferral):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh eval_belief_graph_t1 --mode belief_graph
+
+# 4. Belief + Topological Belief Graph + Safe VLM-as-Chooser (optional 4th arm adding near-tie VLM frontier ranking):
+cd /home/unitree/go2_slam_vlm && ./scripts/launch_go2_autonomous_site.sh eval_belief_graph_chooser_t1 --mode belief_graph_chooser
+
+# Optional (second terminal while a run is active): verify sole /cmd_vel publisher & live inflation radii (0.45):
+ros2 topic info /cmd_vel -v
+ros2 param get /global_costmap/global_costmap inflation_layer.inflation_radius
+ros2 param get /local_costmap/local_costmap inflation_layer.inflation_radius
+
+# 5. Generate ALL metrics, 95% t-CIs, LaTeX tables, and PNG+PDF figures into ONE folder (logs/paper_metrics/):
+cd /home/unitree/go2_slam_vlm && python3 scripts/generate_paper_metrics.py --gt maps/lab_corridor.yaml --out-dir logs/paper_metrics
+
+# OR evaluate specific 4-arm runs directly:
+cd /home/unitree/go2_slam_vlm && python3 scripts/generate_paper_metrics.py --gt maps/lab_corridor.yaml --runs eval_baseline_t1 eval_belief_t1 eval_belief_graph_t1 eval_belief_graph_chooser_t1 --out-dir logs/paper_metrics_final
+
+# 6. Run fast zero-leakage offline 80-episode raycast 4-arm ablation (open_loop + broken_loop, 10 seeds/arm):
+cd /home/unitree/go2_slam_vlm && python3 scripts/sim_ablation_on_real_map.py --gt maps/lab_corridor.yaml --seeds 10 --out-dir logs/sim_ablation
+
+# 7. Run full automated unit test suite (269 tests):
+cd /home/unitree/go2_slam_vlm && python3 -m unittest discover -s tests -p "test_*.py"
+```
+
+Outputs written to `--out-dir`: `all_metrics.json`, `metrics_summary.md`, `paper_tables.tex`, `fig1_gt_overlays_grid.{png,pdf}`, `fig2_exploration_vs_time.{png,pdf}`, `fig3_ablation_metrics.{png,pdf}`, `fig4_vlm_latency_safety.{png,pdf}`, and per-run `overlay_<run>_vs_lab_corridor.png`.
 
 ---
 

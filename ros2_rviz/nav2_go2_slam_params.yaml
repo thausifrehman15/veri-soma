@@ -78,7 +78,7 @@ controller_server:
     min_x_velocity_threshold: 0.02
     min_y_velocity_threshold: 0.02
     min_theta_velocity_threshold: 0.02
-    failure_tolerance: 0.8
+    failure_tolerance: 1.5
     progress_checker_plugin: "progress_checker"
     goal_checker_plugins: ["general_goal_checker"]
     controller_plugins: ["FollowPath"]
@@ -96,13 +96,13 @@ controller_server:
 
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      # Moderate mapping speed keeps SLAM scans sharp and Qwen3-VL frames unblurred
-      desired_linear_vel: 0.45
+      # Moderate mapping speed keeps SLAM scans sharp, braking short, and LiDAR dome safe
+      desired_linear_vel: 0.36
       lookahead_dist: 0.75
       min_lookahead_dist: 0.45
       max_lookahead_dist: 1.10
       lookahead_time: 1.4
-      rotate_to_heading_angular_vel: 0.75
+      rotate_to_heading_angular_vel: 0.85
       transform_tolerance: 0.4
       use_velocity_scaled_lookahead_dist: true
       min_approach_linear_velocity: 0.22
@@ -111,7 +111,7 @@ controller_server:
       max_allowed_time_to_collision_up_to_carrot: 0.25
       use_regulated_linear_velocity_scaling: true
       regulated_linear_scaling_min_speed: 0.22
-      use_cost_regulated_linear_velocity_scaling: false
+      use_cost_regulated_linear_velocity_scaling: true
       allow_reversing: false
       use_rotate_to_heading: true
       # 0.95 rad (~55 deg) prevents vx=0 heading oscillation on carpet; curves forward smoothly within +/-55 deg
@@ -149,21 +149,22 @@ local_costmap:
           obstacle_max_range: 4.0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 8.0
-        inflation_radius: 0.16
+        cost_scaling_factor: 6.5
+        # 0.45 m exceeds both inscribed (0.20 m) and circumscribed (0.42 m) radii of Go2's 0.72x0.38 m footprint
+        inflation_radius: 0.45
       always_send_full_costmap: true
 
 global_costmap:
   global_costmap:
     ros__parameters:
-      update_frequency: 2.0
-      publish_frequency: 2.0
+      update_frequency: 1.0
+      publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
       use_sim_time: false
-      # Compact inscribed radius (0.19 m) on global_costmap stops nearby chair legs from putting Go2's
-      # center in lethal space for SmacPlanner2D; local_costmap still enforces the full 0.36x0.19 m body!
-      robot_radius: 0.19
+      # Identical rectangular footprint to local_costmap so planner and controller agree on what fits
+      footprint: "[[0.36, 0.19], [0.36, -0.19], [-0.36, -0.19], [-0.36, 0.19]]"
+      footprint_padding: 0.01
       resolution: 0.05
       track_unknown_space: true
       # Put static_layer (/go2/fused_map) AFTER obstacle_layer with MAX combination so live /scan
@@ -190,33 +191,22 @@ global_costmap:
           obstacle_max_range: 3.0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 10.0
-        # 0.14 m global inflation prevents lethal-start lockouts in tight corridors & 0.75 m+ open doors
-        inflation_radius: 0.14
+        cost_scaling_factor: 6.5
+        # 0.45 m exceeds both inscribed (0.20 m) and circumscribed (0.42 m) radii
+        inflation_radius: 0.45
       always_send_full_costmap: true
 
 planner_server:
   ros__parameters:
-    expected_planner_frequency: 5.0
+    expected_planner_frequency: 2.0
     use_sim_time: false
     planner_plugins: ["GridBased"]
     GridBased:
-      # SmacPlanner2D eliminates legacy NavfnPlanner "Failed to create a plan from potential" crashes on growing SLAM maps
-      plugin: "nav2_smac_planner/SmacPlanner2D"
-      tolerance: 0.60
-      downsample_costmap: false
-      downsampling_factor: 1
+      # NavfnPlanner (Dijkstra: use_astar=false avoids ROS 2 Humble A* "Failed to create a plan from potential" crashes)
+      plugin: "nav2_navfn_planner/NavfnPlanner"
+      tolerance: 0.65
+      use_astar: false
       allow_unknown: true
-      max_iterations: 1000000
-      max_on_approach_iterations: 1000
-      max_planning_time: 2.0
-      cost_travel_multiplier: 2.0
-      use_final_approach_orientation: false
-      smoother:
-        max_iterations: 1000
-        w_smooth: 0.3
-        w_data: 0.2
-        tolerance: 1.0e-10
 
 smoother_server:
   ros__parameters:

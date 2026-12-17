@@ -1,0 +1,54 @@
+# VERI-SOMA Autonomous Explorer, Belief Reasoner, & Safety Monitor Parameters
+# Loaded by ros2_rviz/go2_nav2_explorer.py and ros2_rviz/go2_safety_monitor.py.
+
+safety_monitor:
+  tick_hz: 10.0
+  cmd_vel_nav_deadman_sec: 0.50
+  scan_stale_sec: 1.00
+  odom_stale_sec: 1.00
+  imu_tilt_limit_deg: 15.0
+  # /scan is in base_link where Go2's front LiDAR dome tip sits at x=+0.36 m:
+  # 0.46 m hard stop gives 10 cm dome buffer without false-clamping in 0.80 m doorways;
+  # 0.76 m begins smooth proportional slow-down over +-30 deg front corners.
+  front_stop_dist_m: 0.46
+  front_slow_dist_m: 0.76
+  overhead_backup_vx: -0.18
+  overhead_backup_sec: 0.65
+  escape_step_vx: 0.16
+  escape_step_sec: 0.55
+
+belief_reasoner:
+  door_merge_radius_m: 1.50
+  object_merge_radius_m: 1.00
+  loc_conf_min: 0.50
+  p_glass_wall_thresh: 0.60
+  p_open_enter_thresh: 0.80
+  p_open_skip_thresh: 0.20
+  min_door_obs_enter: 2
+  min_door_obs_skip: 2
+  # Hysteresis for mid-drive glass-door Nav2 goal cancellation
+  glass_cancel_trigger_p: 0.65
+  glass_cancel_clear_p: 0.40
+  glass_cancel_min_vlm_obs: 2
+  glass_cancel_cooldown_sec: 3.0
+
+explorer:
+  mode: "belief"                  # "baseline" | "belief"
+  frontier_arrive_dist_m: 0.90
+  frontier_goal_timeout_sec: 22.0
+  frontier_pullback_m: 0.55
+  frontier_free_clearance_m: 0.25
+  frontier_aborts_to_doors: 4
+  stuck_abort_same_spot_m: 0.45
+  stuck_abort_trigger_count: 2
+  door_staging_dist_m: 0.95
+  door_staging_tol_m: 1.05
+  door_through_dist_m: 1.50
+  door_enter_arrive_tol_m: 0.65
+  door_staging_timeout_sec: 14.0
+  door_max_retries: 2
+  no_frontier_transition_sec: 8.0
+  # Frontier belief scoring weights
+  w_geo: 0.65
+  w_belief: 0.25
+  w_info: 0.10

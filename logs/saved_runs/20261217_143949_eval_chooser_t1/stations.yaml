@@ -1,0 +1,16 @@
+frame_id: map
+stations:
+  4:
+    id: 4
+    name: station_4
+    role: station
+    frame: map
+    marker_xyz:
+    - 9.5
+    - 1.052
+    - 0.026
+    goal_pose:
+      x: 9.588
+      y: 0.459
+      yaw: 1.717
+    observations: 18

@@ -1,0 +1,29 @@
+frame_id: map
+updated_iso: '2026-12-17T18:18:24+00:00'
+summary:
+  num_landmarks: 0
+  num_temporary_landmarks: 0
+  num_doors: 0
+  num_pathways: 1
+  num_people: 0
+  num_room_zones: 0
+  num_hazards: 0
+pathways:
+- id: 1
+  start_xy:
+  - 9.074
+  - -1.169
+  end_xy:
+  - 2.806
+  - -1.795
+  yaw_rad: -3.042
+  length_m: 6.3
+  width_m: 2.32
+  observations: 23
+  updated_iso: '2026-12-17T18:18:24+00:00'
+room_zones: []
+landmarks: []
+temporary_landmarks: []
+people: []
+hazard_zones: []
+visual_loop_anchors: []

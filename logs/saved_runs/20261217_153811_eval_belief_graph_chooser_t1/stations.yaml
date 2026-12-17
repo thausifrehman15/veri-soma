@@ -1,0 +1,30 @@
+frame_id: map
+stations:
+  0:
+    id: 0
+    name: home_station
+    role: home
+    frame: map
+    marker_xyz:
+    - -2.148
+    - -1.466
+    - 0.024
+    goal_pose:
+      x: -2.646
+      y: -1.39
+      yaw: -0.152
+    observations: 46
+  4:
+    id: 4
+    name: station_4
+    role: station
+    frame: map
+    marker_xyz:
+    - -7.515
+    - -5.562
+    - -0.028
+    goal_pose:
+      x: -7.792
+      y: -5.031
+      yaw: -1.089
+    observations: 50

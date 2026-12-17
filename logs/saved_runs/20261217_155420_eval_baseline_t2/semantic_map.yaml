@@ -1,0 +1,141 @@
+frame_id: map
+updated_iso: '2026-12-17T15:54:06+00:00'
+summary:
+  num_landmarks: 1
+  num_temporary_landmarks: 0
+  num_doors: 1
+  num_pathways: 1
+  num_people: 2
+  num_room_zones: 0
+  num_hazards: 0
+pathways:
+- id: 1
+  start_xy:
+  - 6.45
+  - 3.543
+  end_xy:
+  - 6.766
+  - 5.482
+  yaw_rad: 1.409
+  length_m: 1.96
+  width_m: 1.54
+  observations: 3
+  updated_iso: '2026-12-17T15:53:56+00:00'
+room_zones: []
+landmarks:
+- id: 1
+  label: door
+  category: door
+  persistence: static
+  state: closed
+  state_change: ''
+  position_xy:
+  - 7.301
+  - 4.29
+  approach_pose:
+    x: 6.82
+    y: 3.853
+    yaw: 0.738
+  confidence: 0.88
+  dist_source: lidar_fused
+  notes: qwen3vl_grounding
+  observations: 2
+  first_seen_unix: 1797522837.55
+  last_seen_unix: 1797522846.4
+  last_seen_iso: '2026-12-17T15:54:06+00:00'
+  state_confidence: 1.0
+  state_updated_unix: 1797522846.4
+  glass_suspect: true
+  visual_desc:
+  - 0.0016
+  - 0.0002
+  - 0.0
+  - 0.0006
+  - 0.5491
+  - 0.0428
+  - 0.0331
+  - 0.0003
+  - 0.0013
+  - 0.0008
+  - 0.0009
+  - 0.0006
+  - 0.0017
+  - 0.0052
+  - 0.0024
+  - 0.0
+  - 0.0014
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0002
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.382
+  - 0.0039
+  - 0.0011
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0001
+  - 0.0021
+  - 0.0029
+  - 0.0013
+  - 0.0011
+  - 0.0067
+  - 0.2918
+  - 0.0513
+  - 0.0164
+  - 0.0141
+  - 0.0
+  - 0.1327
+  - 0.0196
+  - 0.0155
+  - 0.0603
+  - 0.0723
+  - 0.0193
+  - 0.0275
+  - 0.0353
+  - 0.1199
+  - 0.0398
+  - 0.0356
+  - 0.3483
+  - 0.5299
+  - 0.0526
+  - 0.0732
+  - 0.0657
+temporary_landmarks: []
+people:
+- id: 1
+  label: person
+  category: person
+  state: standing
+  position_xy:
+  - 5.873
+  - 4.407
+  confidence: 0.88
+  observations: 1
+  notes: qwen3vl_grounding
+  last_seen_unix: 1797522837.54
+  last_seen_iso: '2026-12-17T15:53:57+00:00'
+- id: 2
+  label: person
+  category: person
+  state: standing
+  position_xy:
+  - 6.065
+  - 6.077
+  confidence: 0.88
+  observations: 1
+  notes: qwen3vl_grounding
+  last_seen_unix: 1797522846.38
+  last_seen_iso: '2026-12-17T15:54:06+00:00'
+hazard_zones: []
+visual_loop_anchors: []

@@ -1,0 +1,247 @@
+frame_id: map
+updated_iso: '2026-12-17T15:03:59+00:00'
+summary:
+  num_landmarks: 2
+  num_temporary_landmarks: 0
+  num_doors: 0
+  num_pathways: 2
+  num_people: 3
+  num_room_zones: 0
+  num_hazards: 0
+pathways:
+- id: 1
+  start_xy:
+  - 14.751
+  - 0.274
+  end_xy:
+  - 2.294
+  - 2.497
+  yaw_rad: 2.965
+  length_m: 12.65
+  width_m: 1.83
+  observations: 12
+  updated_iso: '2026-12-17T15:03:55+00:00'
+- id: 2
+  start_xy:
+  - 8.159
+  - 0.875
+  end_xy:
+  - 2.678
+  - -2.024
+  yaw_rad: -2.655
+  length_m: 6.2
+  width_m: 1.9
+  observations: 1
+  updated_iso: '2026-12-17T15:03:23+00:00'
+room_zones: []
+landmarks:
+- id: 1
+  label: table
+  category: surface
+  persistence: static
+  state: ''
+  state_change: ''
+  position_xy:
+  - 7.267
+  - 2.719
+  approach_pose:
+    x: 7.833
+    y: 2.399
+    yaw: 2.627
+  confidence: 0.88
+  dist_source: lidar_fused
+  notes: qwen3vl_grounding
+  observations: 1
+  first_seen_unix: 1797519798.62
+  last_seen_unix: 1797519798.62
+  last_seen_iso: '2026-12-17T15:03:18+00:00'
+  visual_desc:
+  - 0.2789
+  - 0.0234
+  - 0.195
+  - 0.2866
+  - 0.2869
+  - 0.0401
+  - 0.0104
+  - 0.0017
+  - 0.0033
+  - 0.0003
+  - 0.0007
+  - 0.0017
+  - 0.0007
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0458
+  - 0.0117
+  - 0.0301
+  - 0.0
+  - 0.0157
+  - 0.0
+  - 0.1361
+  - 0.0007
+  - 0.3786
+  - 0.0507
+  - 0.0083
+  - 0.002
+  - 0.0003
+  - 0.0001
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0987
+  - 0.1733
+  - 0.0838
+  - 0.1085
+  - 0.0318
+  - 0.0326
+  - 0.0377
+  - 0.0532
+  - 0.1262
+  - 0.0863
+  - 0.0031
+  - 0.0
+  - 0.228
+  - 0.0908
+  - 0.0763
+  - 0.1294
+  - 0.1979
+  - 0.1045
+  - 0.0883
+  - 0.3221
+  - 0.211
+  - 0.0561
+  - 0.0474
+  - 0.1411
+  - 0.3145
+  - 0.0313
+  - 0.0572
+  - 0.2093
+- id: 2
+  label: table
+  category: surface
+  persistence: static
+  state: ''
+  state_change: ''
+  position_xy:
+  - 5.272
+  - 2.424
+  approach_pose:
+    x: 5.475
+    y: 2.345
+    yaw: 2.721
+  confidence: 0.88
+  dist_source: lidar_fused
+  notes: qwen3vl_grounding
+  observations: 1
+  first_seen_unix: 1797519810.57
+  last_seen_unix: 1797519810.57
+  last_seen_iso: '2026-12-17T15:03:30+00:00'
+  visual_desc:
+  - 0.019
+  - 0.0099
+  - 0.1645
+  - 0.2501
+  - 0.4547
+  - 0.0094
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0036
+  - 0.001
+  - 0.0206
+  - 0.001
+  - 0.0091
+  - 0.003
+  - 0.0835
+  - 0.0104
+  - 0.3465
+  - 0.1574
+  - 0.0316
+  - 0.0113
+  - 0.0019
+  - 0.0004
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0925
+  - 0.0951
+  - 0.0627
+  - 0.1171
+  - 0.1297
+  - 0.1057
+  - 0.0997
+  - 0.1083
+  - 0.0513
+  - 0.0187
+  - 0.0205
+  - 0.0004
+  - 0.2862
+  - 0.0502
+  - 0.0238
+  - 0.043
+  - 0.087
+  - 0.039
+  - 0.0589
+  - 0.4288
+  - 0.2244
+  - 0.0373
+  - 0.0456
+  - 0.1474
+  - 0.213
+  - 0.0427
+  - 0.0363
+  - 0.2323
+temporary_landmarks: []
+people:
+- id: 1
+  label: person
+  category: person
+  state: standing
+  position_xy:
+  - 9.671
+  - 2.02
+  confidence: 0.88
+  observations: 2
+  notes: qwen3vl_grounding
+  last_seen_unix: 1797519839.55
+  last_seen_iso: '2026-12-17T15:03:59+00:00'
+- id: 2
+  label: person
+  category: person
+  state: standing
+  position_xy:
+  - 7.759
+  - -0.263
+  confidence: 0.88
+  observations: 1
+  notes: qwen3vl_grounding
+  last_seen_unix: 1797519804.77
+  last_seen_iso: '2026-12-17T15:03:24+00:00'
+- id: 3
+  label: person
+  category: person
+  state: standing
+  position_xy:
+  - 9.492
+  - 0.25
+  confidence: 0.88
+  observations: 1
+  notes: qwen3vl_grounding
+  last_seen_unix: 1797519834.97
+  last_seen_iso: '2026-12-17T15:03:54+00:00'
+hazard_zones: []
+visual_loop_anchors: []

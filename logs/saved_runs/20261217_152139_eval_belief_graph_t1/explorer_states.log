@@ -1,0 +1,163 @@
+[16:16:03] === SESSION START (Nav2 Explorer | max_dur=0s | min_bat=5.0% | dry_run=False) ===
+[16:16:04] [READY] start_pose=(+9.28, +2.86, -145.2deg) inside map 179x198@0.05m origin=(+0.77,-5.89) mode=belief
+[16:16:04] [NAV2] +00:00 | state=EXPLORE_FRONTIER | act=NAV_TO_POSE | goal=(+8.1,+2.1) | cov=1.4m2 | T=1 | doors_q=0 | vlm=fp:--/lm:0 | bat=88% | EXPLORE_FRONTIER
+[16:16:07] [NAV2] +00:03 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+8.1,+2.1) | cov=6.9m2 | T=1 | doors_q=0 | vlm=fp:--/lm:0 | bat=88% | EXPLORE_FRONTIER
+[16:16:11] [NAV2] +00:07 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+7.0,+1.4) | cov=11.2m2 | T=1 | doors_q=0 | vlm=fp:--/lm:0 | bat=88% | EXPLORE_FRONTIER
+[16:16:14] [NAV2] +00:10 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+4.3,+0.1) | cov=13.6m2 | T=1 | doors_q=0 | vlm=fp:--/lm:0 | bat=88% | EXPLORE_FRONTIER
+[16:16:17] [NAV2] +00:13 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+4.3,+0.1) | cov=18.6m2 | T=2 | doors_q=0 | vlm=fp:--/lm:0 | bat=88% | EXPLORE_FRONTIER
+[16:16:20] [NAV2] +00:16 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+4.3,+0.1) | cov=21.3m2 | T=2 | doors_q=0 | vlm=fp:--/lm:1 | bat=88% | EXPLORE_FRONTIER
+[16:16:23] [NAV2] +00:19 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+4.3,+0.1) | cov=23.8m2 | T=2 | doors_q=0 | vlm=fp:--/lm:1 | bat=88% | EXPLORE_FRONTIER
+[16:16:27] [NAV2] +00:23 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+2.3,-0.8) | cov=25.9m2 | T=3 | doors_q=0 | vlm=fp:--/lm:1 | bat=88% | EXPLORE_FRONTIER
+[16:16:30] [NAV2] +00:26 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+2.3,-0.8) | cov=30.2m2 | T=3 | doors_q=0 | vlm=fp:--/lm:1 | bat=88% | EXPLORE_FRONTIER
+[16:16:34] [NAV2] +00:29 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+1.6,-2.1) | cov=33.1m2 | T=3 | doors_q=0 | vlm=fp:--/lm:1 | bat=88% | EXPLORE_FRONTIER
+[16:16:37] [NAV2] +00:33 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+1.6,-2.1) | cov=36.5m2 | T=4 | doors_q=0 | vlm=fp:--/lm:1 | bat=88% | EXPLORE_FRONTIER
+[16:16:40] [NAV2] +00:36 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-1.2,-2.5) | cov=44.0m2 | T=4 | doors_q=0 | vlm=fp:--/lm:1 | bat=88% | EXPLORE_FRONTIER
+[16:16:44] [NAV2] +00:39 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-1.2,-2.5) | cov=46.4m2 | T=4 | doors_q=0 | vlm=fp:--/lm:1 | bat=87% | EXPLORE_FRONTIER
+[16:16:47] [NAV2] +00:43 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-1.2,-2.5) | cov=49.8m2 | T=5 | doors_q=0 | vlm=fp:--/lm:1 | bat=87% | EXPLORE_FRONTIER
+[16:16:51] [NAV2] +00:46 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-1.2,-2.5) | cov=53.9m2 | T=5 | doors_q=0 | vlm=fp:--/lm:1 | bat=87% | EXPLORE_FRONTIER
+[16:16:54] [NAV2] +00:49 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-2.3,-2.9) | cov=56.7m2 | T=5 | doors_q=0 | vlm=fp:--/lm:2 | bat=87% | EXPLORE_FRONTIER
+[16:16:57] [NAV2-RESULT] status=SUCCEEDED -> {'event': 'FRONTIER_ARRIVED_NO_PROGRESS_BLACKLISTED', 'xy': (-4.307, -3.275)}
+[16:16:57] [NAV2] +00:53 | state=EXPLORE_FRONTIER | act=NAV_TO_POSE | goal=(-6.7,-5.0) | cov=59.2m2 | T=5 | doors_q=0 | vlm=fp:--/lm:2 | bat=87% | EXPLORE_FRONTIER
+[16:17:00] [NAV2] +00:56 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-6.7,-5.0) | cov=61.3m2 | T=6 | doors_q=0 | vlm=fp:--/lm:2 | bat=87% | EXPLORE_FRONTIER
+[16:17:03] [NAV2] +00:59 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-6.7,-5.0) | cov=65.5m2 | T=6 | doors_q=0 | vlm=fp:--/lm:2 | bat=87% | EXPLORE_FRONTIER
+[16:17:07] [NAV2] +01:03 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-6.7,-5.0) | cov=68.5m2 | T=7 | doors_q=0 | vlm=fp:--/lm:2 | bat=87% | EXPLORE_FRONTIER
+[16:17:10] [NAV2] +01:06 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-6.7,-5.0) | cov=71.5m2 | T=7 | doors_q=0 | vlm=fp:--/lm:3 | bat=87% | EXPLORE_FRONTIER
+[16:17:14] [NAV2] +01:09 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-6.7,-5.0) | cov=72.8m2 | T=7 | doors_q=0 | vlm=fp:--/lm:3 | bat=87% | EXPLORE_FRONTIER
+[16:17:17] [NAV2] +01:13 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.8,-5.8) | cov=73.6m2 | T=8 | doors_q=0 | vlm=fp:--/lm:4 | bat=87% | EXPLORE_FRONTIER
+[16:17:21] [NAV2] +01:17 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.8,-5.8) | cov=75.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:4 | bat=87% | EXPLORE_FRONTIER
+[16:17:24] [NAV2] +01:20 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.8,-5.8) | cov=75.4m2 | T=8 | doors_q=0 | vlm=fp:--/lm:4 | bat=87% | EXPLORE_FRONTIER
+[16:17:27] [NAV2] +01:23 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.8,-5.8) | cov=76.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:4 | bat=87% | EXPLORE_FRONTIER
+[16:17:28] [DOOR-QUEUE] Queued GAP #1 (map_wall_break, gated) at (-6.93, -5.81) w=1.35m
+[16:17:30] [NAV2] +01:26 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.8,-5.8) | cov=76.0m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=87% | EXPLORE_FRONTIER
+[16:17:34] [NAV2] +01:29 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.8,-5.8) | cov=76.0m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=87% | EXPLORE_FRONTIER
+[16:17:37] [NAV2] +01:32 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.8,-5.8) | cov=76.0m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=87% | EXPLORE_FRONTIER
+[16:17:38] [NAV2] +01:34 | state=EXPLORE_FRONTIER | act=CANCEL_NAV | goal=none | cov=76.0m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=87% | FRONTIER_NO_PROGRESS_BLACKLIST (11.5s)
+[16:17:38] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:17:39] [NAV2] +01:34 | state=EXPLORE_FRONTIER | act=NAV_TO_POSE | goal=(-2.4,+3.7) | cov=76.0m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=87% | EXPLORE_FRONTIER
+[16:17:42] [NAV2] +01:38 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-2.4,+3.7) | cov=78.3m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=87% | EXPLORE_FRONTIER
+[16:17:45] [NAV2] +01:41 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-2.4,+3.7) | cov=80.3m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=87% | EXPLORE_FRONTIER
+[16:17:49] [NAV2] +01:44 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-2.4,+3.7) | cov=80.4m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=87% | EXPLORE_FRONTIER
+[16:17:52] [NAV2] +01:48 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-2.4,+3.7) | cov=80.7m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=86% | EXPLORE_FRONTIER
+[16:17:55] [NAV2] +01:51 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-2.4,+3.7) | cov=81.6m2 | T=8 | doors_q=1 | vlm=fp:--/lm:5 | bat=86% | EXPLORE_FRONTIER
+[16:17:59] [NAV2] +01:54 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-2.4,+3.7) | cov=81.9m2 | T=8 | doors_q=1 | vlm=fp:--/lm:6 | bat=86% | EXPLORE_FRONTIER
+[16:18:02] [NAV2] +01:57 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.0,-0.6) | cov=82.4m2 | T=8 | doors_q=1 | vlm=fp:--/lm:6 | bat=86% | EXPLORE_FRONTIER
+[16:18:05] [NAV2] +02:01 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.0,-0.6) | cov=82.9m2 | T=8 | doors_q=1 | vlm=fp:--/lm:6 | bat=86% | EXPLORE_FRONTIER
+[16:18:08] [NAV2] +02:04 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.0,-0.6) | cov=83.5m2 | T=8 | doors_q=1 | vlm=fp:--/lm:7 | bat=86% | EXPLORE_FRONTIER
+[16:18:12] [NAV2] +02:07 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.0,-0.6) | cov=84.3m2 | T=8 | doors_q=1 | vlm=fp:--/lm:7 | bat=86% | EXPLORE_FRONTIER
+[16:18:14] [DOOR-QUEUE] Queued GAP #2 (map_wall_break, gated) at (+0.52, -3.61) w=1.30m
+[16:18:15] [NAV2] +02:11 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.0,-0.6) | cov=84.7m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:18] [NAV2] +02:14 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.0,-0.6) | cov=84.9m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:22] [NAV2] +02:17 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.0,-0.6) | cov=85.4m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:25] [NAV2] +02:20 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=85.7m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:27] [DOOR-QUEUE] Queued GAP #3 (map_wall_break, gated) at (+2.97, -2.31) w=1.05m
+[16:18:28] [NAV2] +02:24 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=86.5m2 | T=8 | doors_q=3 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:32] [NAV2] +02:27 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=87.4m2 | T=8 | doors_q=3 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:35] [NAV2] +02:30 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=87.8m2 | T=8 | doors_q=3 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:39] [NAV2] +02:34 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=89.6m2 | T=8 | doors_q=3 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:42] [NAV2] +02:38 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=90.7m2 | T=8 | doors_q=3 | vlm=fp:--/lm:8 | bat=86% | EXPLORE_FRONTIER
+[16:18:45] [NAV2] +02:41 | state=VERIFY_AND_ENTER_DOOR | act=CANCEL_NAV | goal=none | cov=91.6m2 | T=8 | doors_q=3 | vlm=fp:--/lm:8 | bat=86% | FRONTIER_ABORTS_SWITCH_TO_DOORS
+[16:18:45] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:18:46] [NAV2] +02:41 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=NAV_TO_POSE | goal=(+2.8,-1.2) | cov=91.6m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=86% | DOOR_3_STAGING
+[16:18:49] [NAV2] +02:45 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+2.8,-1.2) | cov=92.2m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=86% | DOOR_3_STAGING
+[16:18:53] [NAV2] +02:48 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+2.8,-1.2) | cov=92.2m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=86% | DOOR_3_STAGING
+[16:18:56] [NAV2] +02:51 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+2.8,-1.2) | cov=92.2m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=86% | DOOR_3_STAGING
+[16:18:59] [NAV2] +02:54 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+2.8,-1.2) | cov=92.2m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=85% | DOOR_3_STAGING
+[16:19:02] [NAV2] +02:58 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+2.8,-1.2) | cov=92.2m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=85% | DOOR_3_STAGING
+[16:19:05] [NAV2] +03:01 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+2.8,-1.2) | cov=92.2m2 | T=8 | doors_q=2 | vlm=fp:--/lm:8 | bat=85% | DOOR_3_STAGING
+[16:19:09] [NAV2] +03:04 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=VLM_PERSON_YIELD | goal=(+2.8,-1.2) | cov=92.4m2 | T=8 | doors_q=2 | vlm=fp:--/lm:9 | bat=85% | VLM_PERSON_BLOCKING
+[16:19:09] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:19:11] [NAV2] +03:07 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=NAV_TO_POSE | goal=(+2.8,-1.2) | cov=92.9m2 | T=8 | doors_q=2 | vlm=fp:--/lm:9 | bat=85% | DOOR_3_STAGING
+[16:19:15] [NAV2] +03:10 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+2.8,-1.2) | cov=93.2m2 | T=8 | doors_q=2 | vlm=fp:--/lm:10 | bat=85% | DOOR_3_STAGING
+[16:19:16] [NAV2] +03:11 | state=VERIFY_AND_ENTER_DOOR | act=CANCEL_NAV | goal=none | cov=93.9m2 | T=8 | doors_q=2 | vlm=fp:--/lm:10 | bat=85% | DOOR_3_STAGING_TIMEOUT
+[16:19:16] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:19:16] [NAV2] +03:11 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=NAV_TO_POSE | goal=(+0.0,-2.1) | cov=93.9m2 | T=8 | doors_q=1 | vlm=fp:--/lm:10 | bat=85% | DOOR_2_STAGING
+[16:19:19] [NAV2] +03:15 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+0.0,-2.1) | cov=94.2m2 | T=8 | doors_q=1 | vlm=fp:--/lm:10 | bat=85% | DOOR_2_STAGING
+[16:19:23] [NAV2] +03:18 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+0.0,-2.1) | cov=94.2m2 | T=8 | doors_q=1 | vlm=fp:--/lm:10 | bat=85% | DOOR_2_STAGING
+[16:19:26] [NAV2] +03:21 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+0.0,-2.1) | cov=94.2m2 | T=8 | doors_q=1 | vlm=fp:--/lm:10 | bat=85% | DOOR_2_STAGING
+[16:19:29] [NAV2] +03:25 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+0.0,-2.1) | cov=94.3m2 | T=8 | doors_q=1 | vlm=fp:--/lm:10 | bat=85% | DOOR_2_STAGING
+[16:19:32] [NAV2] +03:28 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+0.0,-2.1) | cov=94.4m2 | T=8 | doors_q=1 | vlm=fp:--/lm:11 | bat=85% | DOOR_2_STAGING
+[16:19:36] [NAV2] +03:31 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+0.0,-2.1) | cov=94.5m2 | T=8 | doors_q=1 | vlm=fp:--/lm:11 | bat=85% | DOOR_2_STAGING
+[16:19:38] [NAV2] +03:34 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(+0.0,-2.1) | cov=94.5m2 | T=8 | doors_q=1 | vlm=fp:--/lm:11 | bat=85% | DOOR_2_STAGING
+[16:19:41] [NAV2] +03:37 | state=VERIFY_AND_ENTER_DOOR | act=CANCEL_NAV | goal=none | cov=94.8m2 | T=8 | doors_q=1 | vlm=fp:--/lm:11 | bat=85% | DOOR_2_STAGING_TIMEOUT
+[16:19:41] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:19:41] [NAV2] +03:37 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=NAV_TO_POSE | goal=(-6.4,-6.6) | cov=94.8m2 | T=8 | doors_q=0 | vlm=fp:--/lm:11 | bat=85% | DOOR_1_STAGING
+[16:19:44] [NAV2] +03:40 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(-6.4,-6.6) | cov=95.0m2 | T=8 | doors_q=0 | vlm=fp:--/lm:11 | bat=85% | DOOR_1_STAGING
+[16:19:48] [NAV2] +03:43 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(-6.4,-6.6) | cov=95.3m2 | T=8 | doors_q=0 | vlm=fp:--/lm:9 | bat=85% | DOOR_1_STAGING
+[16:19:51] [NAV2] +03:47 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(-6.4,-6.6) | cov=95.3m2 | T=8 | doors_q=0 | vlm=fp:--/lm:9 | bat=85% | DOOR_1_STAGING
+[16:19:55] [NAV2] +03:50 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(-6.4,-6.6) | cov=95.6m2 | T=8 | doors_q=0 | vlm=fp:--/lm:9 | bat=85% | DOOR_1_STAGING
+[16:19:58] [NAV2] +03:54 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(-6.4,-6.6) | cov=96.3m2 | T=8 | doors_q=0 | vlm=fp:--/lm:10 | bat=85% | DOOR_1_STAGING
+[16:20:02] [NAV2] +03:57 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(-6.4,-6.6) | cov=96.6m2 | T=8 | doors_q=0 | vlm=fp:--/lm:10 | bat=85% | DOOR_1_STAGING
+[16:20:05] [NAV2] +04:01 | state=VERIFY_AND_ENTER_DOOR/STAGING | act=WAIT_NAV | goal=(-6.4,-6.6) | cov=97.5m2 | T=8 | doors_q=0 | vlm=fp:--/lm:10 | bat=84% | DOOR_1_STAGING
+[16:20:07] [NAV2] +04:03 | state=VERIFY_AND_ENTER_DOOR | act=CANCEL_NAV | goal=none | cov=97.5m2 | T=8 | doors_q=0 | vlm=fp:--/lm:10 | bat=84% | DOOR_1_STAGING_TIMEOUT
+[16:20:07] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:20:07] [NAV2] +04:03 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=97.5m2 | T=8 | doors_q=0 | vlm=fp:--/lm:10 | bat=84% | DOOR_QUEUE_EMPTY
+[16:20:08] [NAV2] +04:03 | state=EXPLORE_FRONTIER | act=NAV_TO_POSE | goal=(-5.6,-0.6) | cov=97.6m2 | T=8 | doors_q=0 | vlm=fp:--/lm:10 | bat=84% | EXPLORE_FRONTIER
+[16:20:11] [NAV2] +04:07 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.6,-0.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:11 | bat=84% | EXPLORE_FRONTIER
+[16:20:14] [NAV2] +04:10 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.6,-0.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:18] [NAV2] +04:13 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-5.6,-0.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:19] [NAV2] +04:15 | state=EXPLORE_FRONTIER | act=CANCEL_NAV | goal=none | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | FRONTIER_NO_PROGRESS_BLACKLIST (11.0s)
+[16:20:19] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:20:19] [NAV2] +04:15 | state=EXPLORE_FRONTIER | act=NAV_TO_POSE | goal=(-9.3,-6.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:23] [NAV2] +04:18 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.3,-6.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:24] [NAV2] +04:19 | state=EXPLORE_FRONTIER | act=VLM_PERSON_YIELD | goal=(-9.3,-6.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | VLM_PERSON_BLOCKING
+[16:20:24] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:20:27] [NAV2] +04:23 | state=EXPLORE_FRONTIER | act=NAV_TO_POSE | goal=(-9.3,-6.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:31] [NAV2] +04:26 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.3,-6.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:34] [NAV2] +04:30 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.3,-6.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:38] [NAV2] +04:34 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.3,-6.6) | cov=97.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:41] [NAV2] +04:37 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.3,-6.6) | cov=97.8m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:45] [NAV2] +04:40 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.3,-6.6) | cov=98.0m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:48] [NAV2] +04:44 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-9.3,-6.6) | cov=98.2m2 | T=8 | doors_q=0 | vlm=fp:--/lm:13 | bat=84% | EXPLORE_FRONTIER
+[16:20:51] [NAV2] +04:47 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(+8.3,-3.6) | cov=98.2m2 | T=8 | doors_q=0 | vlm=fp:--/lm:14 | bat=84% | EXPLORE_FRONTIER
+[16:20:54] [NAV2-RESULT] status=ABORTED -> {'event': 'FRONTIER_BLACKLISTED', 'xy': (8.32, -3.58)}
+[16:20:54] [NAV2] +04:50 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=98.2m2 | T=8 | doors_q=0 | vlm=fp:--/lm:14 | bat=84% | EXPLORE_FRONTIER
+[16:20:58] [NAV2] +04:54 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=98.3m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=84% | EXPLORE_FRONTIER
+[16:21:01] [NAV2] +04:57 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=98.4m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=84% | EXPLORE_FRONTIER
+[16:21:04] [NAV2] +05:00 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=98.5m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=84% | EXPLORE_FRONTIER
+[16:21:08] [NAV2] +05:03 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=98.6m2 | T=8 | doors_q=0 | vlm=fp:--/lm:16 | bat=84% | EXPLORE_FRONTIER
+[16:21:11] [NAV2] +05:06 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=98.6m2 | T=8 | doors_q=0 | vlm=fp:--/lm:16 | bat=84% | EXPLORE_FRONTIER
+[16:21:14] [NAV2] +05:10 | state=EXPLORE_FRONTIER | act=WAIT_NAV | goal=(-8.6,-0.2) | cov=98.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | EXPLORE_FRONTIER
+[16:21:16] [NAV2] +05:12 | state=RETURN_HOME | act=CANCEL_NAV | goal=none | cov=98.8m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | COVERAGE_PLATEAU_RETURN_HOME (gain=1.2m2/75s)
+[16:21:16] [NAV2-RESULT] status=CANCELED -> {'event': 'NAV_CANCELED'}
+[16:21:16] [NAV2] +05:12 | state=RETURN_HOME | act=NAV_TO_POSE | goal=(+7.6,+1.8) | cov=98.8m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME_HOP (wp_1, dist=6.63m, coverage_plateau_mapped)
+[16:21:17] [NAV2] +05:13 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=98.8m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=6.57m, coverage_plateau_mapped)
+[16:21:18] [NAV2] +05:13 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=98.8m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=6.43m, coverage_plateau_mapped)
+[16:21:18] [NAV2] +05:14 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.0m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=6.41m, coverage_plateau_mapped)
+[16:21:18] [NAV2] +05:14 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.0m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=6.17m, coverage_plateau_mapped)
+[16:21:19] [NAV2] +05:14 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.0m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=6.05m, coverage_plateau_mapped)
+[16:21:19] [NAV2] +05:15 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.0m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=5.90m, coverage_plateau_mapped)
+[16:21:20] [NAV2] +05:15 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.0m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=5.77m, coverage_plateau_mapped)
+[16:21:20] [NAV2] +05:16 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=5.70m, coverage_plateau_mapped)
+[16:21:21] [NAV2] +05:17 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=5.51m, coverage_plateau_mapped)
+[16:21:21] [NAV2] +05:17 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=5.35m, coverage_plateau_mapped)
+[16:21:22] [NAV2] +05:18 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=5.26m, coverage_plateau_mapped)
+[16:21:22] [NAV2] +05:18 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=5.14m, coverage_plateau_mapped)
+[16:21:23] [NAV2] +05:18 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.3m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=4.94m, coverage_plateau_mapped)
+[16:21:23] [NAV2] +05:19 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.5m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=4.81m, coverage_plateau_mapped)
+[16:21:24] [NAV2] +05:20 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.5m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=4.69m, coverage_plateau_mapped)
+[16:21:24] [NAV2] +05:20 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.5m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=4.51m, coverage_plateau_mapped)
+[16:21:25] [NAV2] +05:20 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.5m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=4.38m, coverage_plateau_mapped)
+[16:21:25] [NAV2] +05:21 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=4.25m, coverage_plateau_mapped)
+[16:21:26] [NAV2] +05:22 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=4.12m, coverage_plateau_mapped)
+[16:21:26] [NAV2] +05:22 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=3.93m, coverage_plateau_mapped)
+[16:21:27] [NAV2] +05:23 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=3.80m, coverage_plateau_mapped)
+[16:21:27] [NAV2] +05:23 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.7m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=3.70m, coverage_plateau_mapped)
+[16:21:28] [NAV2] +05:23 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.9m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=3.57m, coverage_plateau_mapped)
+[16:21:29] [NAV2] +05:24 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.9m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=3.45m, coverage_plateau_mapped)
+[16:21:29] [NAV2] +05:24 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.9m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=3.28m, coverage_plateau_mapped)
+[16:21:29] [NAV2] +05:25 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.9m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=3.08m, coverage_plateau_mapped)
+[16:21:30] [NAV2] +05:26 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=99.9m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.97m, coverage_plateau_mapped)
+[16:21:31] [NAV2] +05:26 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=100.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.90m, coverage_plateau_mapped)
+[16:21:31] [NAV2] +05:27 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=100.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.78m, coverage_plateau_mapped)
+[16:21:31] [NAV2] +05:27 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=100.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.60m, coverage_plateau_mapped)
+[16:21:32] [NAV2] +05:27 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=100.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.48m, coverage_plateau_mapped)
+[16:21:32] [NAV2] +05:28 | state=RETURN_HOME | act=WAIT_NAV | goal=(+7.6,+1.8) | cov=100.1m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.30m, coverage_plateau_mapped)
+[16:21:32] [NAV2-RESULT] status=SUCCEEDED -> {'event': 'RETURN_HOME_HOP_ARRIVED', 'hop_node_id': 'wp_1', 'dist_to_home_m': 2.29}
+[16:21:33] [NAV2] +05:28 | state=RETURN_HOME | act=NAV_TO_POSE | goal=(+9.3,+2.9) | cov=100.3m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME_HOP (wp_0, dist=2.32m, coverage_plateau_mapped)
+[16:21:33] [NAV2] +05:29 | state=RETURN_HOME | act=WAIT_NAV | goal=(+9.3,+2.9) | cov=100.3m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.33m, coverage_plateau_mapped)
+[16:21:34] [NAV2] +05:29 | state=RETURN_HOME | act=WAIT_NAV | goal=(+9.3,+2.9) | cov=100.4m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.24m, coverage_plateau_mapped)
+[16:21:34] [NAV2] +05:30 | state=RETURN_HOME | act=WAIT_NAV | goal=(+9.3,+2.9) | cov=100.4m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=2.01m, coverage_plateau_mapped)
+[16:21:35] [NAV2] +05:30 | state=RETURN_HOME | act=WAIT_NAV | goal=(+9.3,+2.9) | cov=100.4m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=1.89m, coverage_plateau_mapped)
+[16:21:36] [NAV2] +05:31 | state=RETURN_HOME | act=WAIT_NAV | goal=(+9.3,+2.9) | cov=100.4m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=1.78m, coverage_plateau_mapped)
+[16:21:36] [NAV2] +05:31 | state=RETURN_HOME | act=WAIT_NAV | goal=(+9.3,+2.9) | cov=100.4m2 | T=8 | doors_q=0 | vlm=fp:--/lm:15 | bat=83% | RETURN_HOME (dist=1.66m, coverage_plateau_mapped)
+[16:21:36] [DONE] Autonomous mapping finished: returned_home (dist_to_home=1.49m, coverage_plateau_mapped) | completed_cleanly=True | dist_to_home=1.49m | cov=100.4m2

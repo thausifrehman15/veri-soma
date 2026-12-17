@@ -1,0 +1,72 @@
+{
+  "map_name": "eval_baseline",
+  "saved_at_iso": "2026-12-15T16:25:16+00:00",
+  "run_start_iso": "2026-12-15T16:14:59+00:00",
+  "run_end_iso": "2026-12-15T16:25:15+00:00",
+  "duration_sec": 616.04,
+  "trajectory": {
+    "samples": 511,
+    "total_distance_m": 142.64,
+    "max_reach_m": 11.77,
+    "avg_speed_mps": 0.232
+  },
+  "vlm": {
+    "total_queries": 102,
+    "latency_ms_mean": 3120.6,
+    "latency_ms_median": 3332.8,
+    "latency_ms_p95": 6294.3,
+    "lidar_rejected_total": 136,
+    "floor_path_area_mean_pct": 29.0,
+    "confirmed_detections": {
+      "chair": 32,
+      "person": 14,
+      "door[closed]": 24,
+      "glass_door": 1,
+      "table": 1
+    },
+    "cognitive_actions": {
+      "CONTINUE_AUTONOMOUS": 96,
+      "SLOW_CAUTIOUS": 4,
+      "ESCALATE_TO_HUMAN": 2
+    },
+    "room_types": {
+      "room": 54,
+      "indoor": 38,
+      "corridor": 10
+    }
+  },
+  "lidar_imu": {
+    "front_clearance_min_m": 0.48,
+    "front_clearance_mean_m": 1.679,
+    "lidar_min_range_m": 0.361,
+    "imu_max_tilt_deg": 10.68,
+    "imu_slip_samples": 2
+  },
+  "semantic_map": {
+    "static_landmarks": 12,
+    "temporary_landmarks": 4,
+    "open_doors": 0,
+    "closed_doors": 10,
+    "hazard_zones": 2,
+    "pathways": 21,
+    "total_pathway_length_m": 206.65
+  },
+  "explorer": {
+    "event_samples": 0,
+    "state_counts": {},
+    "phase_transitions": [],
+    "deferred_doors": {
+      "queued_total": 0,
+      "reachable_at_queue": 0,
+      "unreachable_at_queue": 0,
+      "unreachable_fraction": 0.0,
+      "unreachable_flagged": false,
+      "entered": 0,
+      "entered_reachable": 0,
+      "reachable_entry_rate": null,
+      "failed": 0,
+      "failed_reasons": {},
+      "remaining_queued": 0
+    }
+  }
+}

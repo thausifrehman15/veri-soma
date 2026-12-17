@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Controlled 4-Arm Offline Raycast Ablation on \texttt{lab\_corridor} ($N=5$ seeds/arm, mean $\pm$ 95\% $t$-CI).}
+\begin{tabular}{llrrrr}
+\toprule
+Scenario & Arm & GT Cov (\%) & Return (\%) & Glass Bumps & Ret. Aborts \\
+\midrule
+open loop & \texttt{baseline} & 67.7 $\pm$ 20.4 & 60 & 0.00 & 4.40 \\
+open loop & \texttt{belief} & 69.9 $\pm$ 22.9 & 60 & 0.00 & 5.60 \\
+open loop & \texttt{belief\_graph} & 72.6 $\pm$ 28.5 & 80 & 0.00 & 2.40 \\
+open loop & \texttt{belief\_graph\_chooser} & 64.7 $\pm$ 26.1 & 80 & 0.00 & 1.60 \\
+broken loop & \texttt{baseline} & 47.9 $\pm$ 6.8 & 60 & 4.00 & 4.40 \\
+broken loop & \texttt{belief} & 47.4 $\pm$ 11.6 & 60 & 1.60 & 4.80 \\
+broken loop & \texttt{belief\_graph} & 49.9 $\pm$ 20.8 & 60 & 2.80 & 3.60 \\
+broken loop & \texttt{belief\_graph\_chooser} & 51.1 $\pm$ 19.1 & 60 & 2.80 & 3.60 \\
+\bottomrule
+\end{tabular}
+\end{table}

@@ -1,0 +1,23 @@
+[16:53:55] === SESSION START (Nav2 Explorer | max_dur=0s | min_bat=5.0% | dry_run=False) ===
+[16:53:56] [READY] start_pose=(+6.39, +3.25, +80.8deg) inside map 86x77@0.05m origin=(+3.99,+2.31) mode=baseline
+[16:53:56] [NAV2] +00:00 | state=EXPLORE_FRONTIER | act=NAV_TO_POSE | goal=(+6.6,+3.7) | cov=2.7m2 | T=1 | doors_q=0 | vlm=fp:--/lm:0 | bat=71% | EXPLORE_FRONTIER
+[16:53:57] [NAV2] +00:01 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=2.7m2 | T=1 | doors_q=0 | vlm=fp:--/lm:0 | bat=71% | FRONTIER_PULLBACK_ON_SELF_BLACKLISTED
+[16:53:57] [NAV2-RESULT] status=SUCCEEDED -> {'event': 'FRONTIER_ARRIVED'}
+[16:53:58] [NAV2] +00:01 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=2.7m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (0.0s)
+[16:53:58] [NAV2] +00:02 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=2.7m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (0.5s)
+[16:53:59] [NAV2] +00:02 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=2.7m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (1.0s)
+[16:53:59] [NAV2] +00:03 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=2.7m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (1.5s)
+[16:54:00] [NAV2] +00:03 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=2.7m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (2.0s)
+[16:54:00] [NAV2] +00:04 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=2.7m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (2.5s)
+[16:54:01] [NAV2] +00:04 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (3.0s)
+[16:54:01] [NAV2] +00:05 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (3.5s)
+[16:54:02] [NAV2] +00:05 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (4.0s)
+[16:54:02] [NAV2] +00:06 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (4.5s)
+[16:54:03] [NAV2] +00:06 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (5.0s)
+[16:54:03] [NAV2] +00:07 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (5.5s)
+[16:54:04] [NAV2] +00:07 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (6.0s)
+[16:54:04] [NAV2] +00:08 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (6.5s)
+[16:54:05] [NAV2] +00:08 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (7.0s)
+[16:54:05] [NAV2] +00:09 | state=EXPLORE_FRONTIER | act=IDLE | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | NO_FRONTIER_WAIT (7.5s)
+[16:54:06] [NAV2] +00:09 | state=RETURN_HOME | act=CANCEL_NAV | goal=none | cov=3.1m2 | T=1 | doors_q=0 | vlm=fp:--/lm:1 | bat=71% | SWITCH_RETURN_HOME (frontiers_exhausted_by_nav_aborts)
+[16:54:06] [DONE] Autonomous mapping finished: returned_home (dist_to_home=0.27m, frontiers_exhausted_by_nav_aborts) | completed_cleanly=False | dist_to_home=0.27m | cov=3.1m2

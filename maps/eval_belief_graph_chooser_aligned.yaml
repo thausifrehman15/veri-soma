@@ -1,0 +1,7 @@
+image: eval_belief_graph_chooser_aligned.pgm
+mode: trinary
+resolution: 0.05
+origin: [-13.9, -12.1, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25

@@ -691,7 +691,7 @@ class Go2SomaFuseTests(unittest.TestCase):
             self.assertEqual(vs_chair["target"], "chair")
 
     def test_door_visibility_and_slow_vlm_explorer(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             analyze_doorway_gap_from_scan,
             compute_slow_vlm_explore_cmd,
             find_best_frontier_bearing,
@@ -1049,7 +1049,7 @@ class Go2SomaFuseTests(unittest.TestCase):
         self.assertAlmostEqual(vx_sq, 0.26, places=2)
 
         # 3q. Long-LiDAR new-space discovery + strict VLM+LiDAR mutual agreement for doors!
-        from ros2_rviz.go2_vlm_explorer import find_longest_clear_lidar_bearing
+        from legacy.go2_vlm_explorer import find_longest_clear_lidar_bearing
         ll_ranges = np.full(360, 2.0, dtype=np.float64)
         # Wide clear 8.5m unvisited corridor at +60 deg
         ll_mask = np.abs(th_angles - math.radians(60.0)) <= math.radians(20.0)
@@ -1125,7 +1125,7 @@ class Go2SomaFuseTests(unittest.TestCase):
         self.assertGreaterEqual(math.hypot(f_alt[0] - f_pick[0], f_alt[1] - f_pick[1]), 2.4)
 
         # 3t. Wall-free BFS routing (for LOOP_RETURN / around-corner corridors) + wide rear-wall reverse safety!
-        from ros2_rviz.go2_vlm_explorer import compute_grid_bfs_next_waypoint
+        from legacy.go2_vlm_explorer import compute_grid_bfs_next_waypoint
         # L-shaped corridor: vertical shaft x in [0, 1.5], y in [0, 5]; top branch x in [0, 5], y in [3.5, 5]; solid wall blocking direct diagonal!
         bg = np.full((60, 60), 100, dtype=np.int16)
         bg[5:55, 5:20] = 0    # vertical hallway up +Y
@@ -1335,7 +1335,7 @@ class Go2SomaFuseTests(unittest.TestCase):
         ]
 
         fused_flat, stats = fuse_lidar_vlm_occupancy_grid(
-            grid.ravel().tolist(), w, h, res, (ox, oy), landmarks, hazards, pathways=pathways
+            grid.ravel().tolist(), w, h, res, (ox, oy), landmarks, hazards, pathways=pathways, paint_furniture=True
         )
         fused = np.asarray(fused_flat, dtype=np.int8).reshape((h, w))
 
@@ -1634,7 +1634,7 @@ class DoorReclassificationTests(unittest.TestCase):
 
 class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
     def test_wall_normal_estimation_and_mirrored_approach_sign(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import estimate_door_normal_yaw
+        from legacy.go2_vlm_explorer import estimate_door_normal_yaw
 
         # Horizontal wall along y=0 (x in [-1.5, +1.5]), door opening at (0.0, 0.0)
         w, h, res = 80, 80, 0.05
@@ -1653,7 +1653,7 @@ class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
         self.assertAlmostEqual(yaw_room, -math.pi / 2.0, delta=0.12)
 
     def test_commit_box_corridor_lateral_exclusion_and_double_door_scaling(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import is_in_door_commit_zone
+        from legacy.go2_vlm_explorer import is_in_door_commit_zone
 
         # Door at (0, 0) with normal pointing +X (0 rad)
         # Robot beside door in corridor (s_along=-0.4, s_lat=0.90) MUST NOT enter standard 0.9m door commit box!
@@ -1669,7 +1669,7 @@ class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
         self.assertTrue(inside_wide)
 
     def test_commit_box_high_water_mark_progress_and_absolute_cap(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             DOOR_COMMIT_MAX_SEC,
             DOOR_COMMIT_STALL_TIMEOUT_SEC,
             DoorCommitTracker,
@@ -1699,7 +1699,7 @@ class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
         self.assertEqual(o_cap, "timeout_max")
 
     def test_commit_box_s_along_positive_ignores_closed_flip_but_honors_bumper(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorCommitTracker, compute_slow_vlm_explore_cmd
+        from legacy.go2_vlm_explorer import DoorCommitTracker, compute_slow_vlm_explore_cmd
 
         tr = DoorCommitTracker()
         tr.start((0.0, 0.0), 0.0, (-0.50, 0.0), now_mono=10.0)
@@ -1736,7 +1736,7 @@ class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
         self.assertGreater(vx_p, 0.0)
 
     def test_commit_box_safety_cooldown_cap_and_abort_cleanup(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorCommitTracker, MAX_SAFETY_ABORTS_PER_DOOR_COUNT
+        from legacy.go2_vlm_explorer import DoorCommitTracker, MAX_SAFETY_ABORTS_PER_DOOR_COUNT
 
         tr = DoorCommitTracker()
         aborts = 0
@@ -1750,7 +1750,7 @@ class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
         self.assertEqual(aborts, MAX_SAFETY_ABORTS_PER_DOOR_COUNT)
 
     def test_furniture_guard_boundaries_narrow_front_floor(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             FURN_BLOCK_FLOOR_FRAC,
             FURN_BLOCK_FRONT_M,
             FURN_BLOCK_NARROW_M,
@@ -1767,7 +1767,7 @@ class DoorCommitAndFurnitureGuardTests(unittest.TestCase):
         self.assertTrue(g.evaluate_path_blocked(FURN_BLOCK_NARROW_M + 0.5, FURN_BLOCK_FRONT_M + 0.5, FURN_BLOCK_FLOOR_FRAC - 0.01))
 
     def test_furniture_guard_hysteresis_and_asymmetric_persistence(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import FurnitureGuardState
+        from legacy.go2_vlm_explorer import FurnitureGuardState
 
         g = FurnitureGuardState()
         # 1st noisy blocked frame MUST NOT trigger (persist_frames=2)
@@ -1785,7 +1785,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
     parametrized safety shields, single-source log summary, and relative-time corridor replay fixture."""
 
     def test_phase_sm_macro_to_exploit_on_no_frontier_and_reset(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             MACRO_NO_FRONTIER_SEC,
             MACRO_NO_NEW_TARGET_SEC,
             step_explore_phase,
@@ -1845,7 +1845,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertEqual((p3, r3), ("GAP_EXPLOIT", None))
 
     def test_phase_sm_55pct_empty_queue_stays_macro(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import MACRO_TIME_FRAC_TO_EXPLOIT, step_explore_phase
+        from legacy.go2_vlm_explorer import MACRO_TIME_FRAC_TO_EXPLOIT, step_explore_phase
 
         # At 55% elapsed with empty queue -> stays MACRO_EXPLORE
         p_empty, r_empty = step_explore_phase(
@@ -1875,7 +1875,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertEqual(r_q, "macro_time_fraction_reached")
 
     def test_phase_sm_min_door_budget_skips_exploit_to_return(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             GAP_MIN_DOOR_BUDGET_SEC,
             MACRO_NO_FRONTIER_SEC,
             MACRO_NO_NEW_TARGET_SEC,
@@ -1898,7 +1898,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertEqual(why, "macro_exhausted_no_gap_budget")
 
     def test_phase_sm_loop_return_conservative_fallback(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             LOOP_RETURN_BUFFER_SEC,
             LOOP_RETURN_NOMINAL_SPEED_MPS,
             estimate_return_time_sec,
@@ -1930,7 +1930,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertEqual((p, why), ("LOOP_RETURN", "return_margin_reached"))
 
     def test_queue_normal_aware_dedup_and_requeue_after_closed_reopen(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DeferredDoorQueue
+        from legacy.go2_vlm_explorer import DeferredDoorQueue
 
         q = DeferredDoorQueue()
         e1, ev1 = q.enqueue((2.0, 0.0), (3.5, 0.0), (1.0, 0.0), 0.0, door_id=10, dist_m=3.5)
@@ -1964,7 +1964,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertIsNone(ev2_re)
 
     def test_queue_dynamic_bfs_reordering_and_per_door_cap(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             DeferredDoorQueue,
             GAP_PER_DOOR_MAX_SEC,
             compute_grid_bfs_path_length,
@@ -2004,7 +2004,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertAlmostEqual(effective_per_door_cap_sec(30.0, 40.0), 0.0, places=2)
 
     def test_queue_revalidate_on_pop_and_retry_limit(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DeferredDoorQueue, MAX_DOOR_RETRIES_COUNT
+        from legacy.go2_vlm_explorer import DeferredDoorQueue, MAX_DOOR_RETRIES_COUNT
 
         q = DeferredDoorQueue()
         e_closed, _ = q.enqueue((1.0, 0.0), (2.5, 0.0), (0.2, 0.0), 0.0, door_id=21)
@@ -2028,7 +2028,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertEqual(e_open["attempts"], MAX_DOOR_RETRIES_COUNT)
 
     def test_legacy_strategy_parity_keeps_fixes_without_deferral(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             FurnitureGuardState,
             build_arg_parser,
             pick_unvisited_open_door,
@@ -2057,7 +2057,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertTrue(fg.update(True, narrow_front_m=1.2, front_m=1.0, floor_area_frac=0.10))
 
     def test_safety_shields_parametrized_across_both_phases(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import compute_slow_vlm_explore_cmd
+        from legacy.go2_vlm_explorer import compute_slow_vlm_explore_cmd
 
         now_u = 1700000000.0
         clear_sec = {"front": 3.0, "front_left": 2.5, "left": 2.0, "rear": 2.0, "right": 2.0, "front_right": 2.5}
@@ -2121,7 +2121,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
         self.assertEqual(dd["remaining_queued"], 2)
 
     def test_corridor_door_replay_fixture_20261211(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             DoorCommitTracker,
             FurnitureGuardState,
             compute_slow_vlm_explore_cmd,
@@ -2206,7 +2206,7 @@ class TwoPhaseExplorerAndReplayTests(unittest.TestCase):
     def test_doorway_threshold_gap_flicker_does_not_trigger_corridor_uturn(self) -> None:
         """Regression test for live frame 1797008960.737: front=0.673 (jambs at +-30 deg), narrow_front=4.129m
         (wide-open room straight ahead), gap_found=False for 1 tick -> MUST continue OPEN_DOOR_SQUEEZE, never CORRIDOR_UTURN!"""
-        from ros2_rviz.go2_vlm_explorer import compute_slow_vlm_explore_cmd
+        from legacy.go2_vlm_explorer import compute_slow_vlm_explore_cmd
 
         now_u = 1797008960.737
         jamb_sectors = {"front": 0.673, "front_left": 0.72, "front_right": 0.74, "left": 0.90, "right": 0.90, "rear": 2.5}
@@ -2246,7 +2246,7 @@ class Section10AcceptanceTests(unittest.TestCase):
     and Phase B (LidarOpeningTracker, 2-view DOOR_VERIFY, scan-to-map health, virtual walls, ExcursionLeash)."""
 
     def test_acc_01_frontier_behind_sealed_wall_returns_none(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+        from legacy.go2_vlm_explorer import find_best_frontier_bearing
 
         w, h, res = 80, 80, 0.1
         grid = np.full((h, w), -1, dtype=np.int16)
@@ -2259,7 +2259,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertIsNone(find_best_frontier_bearing(grid.ravel().tolist(), w, h, res, (-4.0, -3.0), (0.0, 0.0, 0.0)))
 
     def test_acc_02_enclosed_table_speckles_masked_open_corridor_kept(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+        from legacy.go2_vlm_explorer import find_best_frontier_bearing
         from vlm.semantic_map import fuse_lidar_vlm_occupancy_grid
 
         w, h, res = 100, 100, 0.1
@@ -2272,7 +2272,9 @@ class Section10AcceptanceTests(unittest.TestCase):
         grid[48, 24:29] = 100
         grid[51, 24:29] = 100
         lms = [{"label": "table", "category": "furniture", "position_xy": [-1.8, 0.0], "state": ""}]
-        fused, stats = fuse_lidar_vlm_occupancy_grid(grid.ravel().tolist(), w, h, res, (-5.0, -5.0), lms, [])
+        fused, stats = fuse_lidar_vlm_occupancy_grid(
+            grid.ravel().tolist(), w, h, res, (-5.0, -5.0), lms, [], paint_furniture=True
+        )
         self.assertGreaterEqual(stats["semantic_pockets_masked"], 1)
         # Large +X corridor remains completely unmasked and is selected!
         pick = find_best_frontier_bearing(fused, w, h, res, (-5.0, -5.0), (0.0, 0.0, 0.0))
@@ -2280,7 +2282,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertGreater(pick[0], 2.0)
 
     def test_acc_03_near_bfs_frontier_beats_far_across_u_wall(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+        from legacy.go2_vlm_explorer import find_best_frontier_bearing
 
         # 80x80 grid (0.2m res -> 16m x 16m), robot at (4.0, 4.0)
         w, h, res = 80, 80, 0.2
@@ -2294,7 +2296,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertLess(pick[0], 3.5)
 
     def test_acc_04_dijkstra_revisit_cost_prefers_clean_path(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+        from legacy.go2_vlm_explorer import find_best_frontier_bearing
 
         w, h, res = 80, 80, 0.2
         grid = np.zeros((h, w), dtype=np.int16)
@@ -2308,7 +2310,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertGreater(pick[0], 10.0)  # Chooses the clean +X side!
 
     def test_acc_05_strict_blacklist_ladder_and_300s_cap(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             FRONTIER_BLACKLIST_MAX_SEC,
             FrontierBlacklist,
             find_best_frontier_bearing,
@@ -2341,7 +2343,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         )
 
     def test_acc_06_hysteresis_no_switch_under_30pct_gain(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+        from legacy.go2_vlm_explorer import find_best_frontier_bearing
 
         w, h, res = 80, 80, 0.2
         grid = np.zeros((h, w), dtype=np.int16)
@@ -2357,7 +2359,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertLess(pick[0], 5.0)
 
     def test_acc_07_narrow_gap_below_robot_width_rejected(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import GO2_MIN_DOOR_WIDTH_M, analyze_doorway_gap_from_scan
+        from legacy.go2_vlm_explorer import GO2_MIN_DOOR_WIDTH_M, analyze_doorway_gap_from_scan
 
         ang_min, ang_inc = -math.pi / 2.0, math.radians(1.0)
         # 0.21m narrow gap in wall at 1.1m (< 1.40m open_depth_m; too narrow for Go2's 0.52m minimum doorway width)
@@ -2367,7 +2369,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertLess(gap["gap_width_m"], GO2_MIN_DOOR_WIDTH_M)
 
     def test_acc_08_glass_door_becomes_virtual_wall_never_crossed(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorJobManager, find_best_frontier_bearing
+        from legacy.go2_vlm_explorer import DoorJobManager, find_best_frontier_bearing
         from vlm.semantic_map import fuse_lidar_vlm_occupancy_grid
 
         mgr = DoorJobManager()
@@ -2389,7 +2391,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertIsNone(find_best_frontier_bearing(fused, w, h, res, (-4.0, -4.0), (0.0, 0.0, 0.0)))
 
     def test_acc_09_vlm_unavailable_defers_door_crossing(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorJobManager
+        from legacy.go2_vlm_explorer import DoorJobManager
 
         job = {"job_id": 1, "material": "solid", "crossed_before": True, "glass_suspect": False}
         decision, reason = DoorJobManager.evaluate_door_verify_gate(
@@ -2400,7 +2402,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(reason, "vlm_unavailable")
 
     def test_acc_10_excursion_budget_hit_and_battery_triggers_return(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import ExcursionLeash
+        from legacy.go2_vlm_explorer import ExcursionLeash
 
         leash = ExcursionLeash((0.0, 0.0), start_mono=100.0, max_path_m=15.0, max_sec=120.0, min_battery_soc_pct=20.0)
         leash.update_pose((0.0, 0.0))
@@ -2414,7 +2416,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(leash2.check_budget(110.0, rem_global_sec=200.0, est_return_sec=30.0, battery_soc_pct=19.0), "battery_low")
 
     def test_acc_11_lidar_opening_tracker_clean_depth_mismatch_and_turning(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import LidarOpeningTracker
+        from legacy.go2_vlm_explorer import LidarOpeningTracker
 
         ang_min, ang_inc = -math.pi / 2.0, math.radians(1.0)
         tracker = LidarOpeningTracker(consec_scans=4)
@@ -2444,7 +2446,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(len(tracker2.process_scan(clean_scan, ang_min, ang_inc, (0.0, 0.0, 0.0), vx=0.0, vyaw=0.65, allow_turning=True)), 1)
 
     def test_acc_12_glass_suspect_door_requires_two_vlm_views(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorJobManager
+        from legacy.go2_vlm_explorer import DoorJobManager
 
         job = {"job_id": 2, "material": "glass", "crossed_before": True, "glass_suspect": True}
         one_view = [{"state": "open", "material": "glass", "confidence": 0.95, "hazard": False}]
@@ -2460,7 +2462,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(dec2, "PASS")
 
     def test_acc_13_07m_door_crossable_via_local_lidar_even_if_inflated_grid_closes_it(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorJobManager, GO2_MIN_DOOR_WIDTH_M, analyze_doorway_gap_from_scan
+        from legacy.go2_vlm_explorer import DoorJobManager, GO2_MIN_DOOR_WIDTH_M, analyze_doorway_gap_from_scan
 
         # Global 0.1m grid inflated by 0.28m closes a 0.70m doorway, but live local LiDAR sees 0.70m >= 0.52m!
         ang_min, ang_inc = -math.pi / 2.0, math.radians(1.0)
@@ -2478,7 +2480,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(dec, "PASS")
 
     def test_acc_14_virtual_wall_unstamped_only_after_fresh_vlm_and_lidar_confirm(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorJobManager
+        from legacy.go2_vlm_explorer import DoorJobManager
 
         mgr = DoorJobManager()
         job, _ = mgr.upsert_candidate((1.0, 0.0), 0.0, 0.9)
@@ -2496,7 +2498,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(mgr.active_virtual_walls(), [])
 
     def test_acc_15_localization_gate_refuses_crossing_when_scan_consistency_low(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorJobManager, compute_scan_to_map_consistency
+        from legacy.go2_vlm_explorer import DoorJobManager, compute_scan_to_map_consistency
 
         w, h, res = 60, 60, 0.1
         grid = np.zeros((h, w), dtype=np.int16)
@@ -2519,7 +2521,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(reason, "low_scan_to_map_consistency")
 
     def test_acc_16_narrow_090m_corridor_on_005m_map_keeps_frontier(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import build_arg_parser, find_best_frontier_bearing
+        from legacy.go2_vlm_explorer import build_arg_parser, find_best_frontier_bearing
 
         # Verify default --loop-return-dist is 18.0m (full corridor, not half-corridor 10.0m)
         args = build_arg_parser().parse_args([])
@@ -2538,7 +2540,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertGreater(pick[0], 3.5)
 
     def test_acc_17_lidar_opening_with_missing_map_queues_and_stages_for_verify(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             DeferredDoorQueue,
             STAGING_DIST_SOLID_M,
             has_missing_map_beyond_door,
@@ -2565,7 +2567,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertTrue(entry["needs_vlm_verify"])
 
     def test_far_lidar_bearing_prefers_unexplored_map_over_already_mapped_corridor(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import find_longest_clear_lidar_bearing
+        from legacy.go2_vlm_explorer import find_longest_clear_lidar_bearing
 
         # 200x200 grid @ 0.1m (origin (-10, -10)):
         # +X direction (0 deg) is an already-mapped 10m corridor covered by T1..T3;
@@ -2597,7 +2599,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertAlmostEqual(res_b[0], math.pi / 2.0, delta=0.25)
 
     def test_unified_planning_grid_zero_finder_follower_mismatch_on_005m_map(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             compute_grid_bfs_next_waypoint,
             find_best_frontier_bearing,
         )
@@ -2626,7 +2628,7 @@ class Section10AcceptanceTests(unittest.TestCase):
             self.assertIsNotNone(wp_bfs)
 
     def test_loop_return_closes_unconditionally_at_start_even_below_loop_return_dist(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import should_close_loop_return
+        from legacy.go2_vlm_explorer import should_close_loop_return
 
         # Reproduces the Dec 12 16:45 bug where reach=5.63m (< 18m) returned to 0.46m from start_xy
         # and previously spun forever instead of closing the loop!
@@ -2636,7 +2638,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertFalse(should_close_loop_return(True, True, (6.15, 0.84), (6.15, 0.84)))
 
     def test_frontier_t_disc_outward_push_and_40m_max_dist(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import find_best_frontier_bearing
+        from legacy.go2_vlm_explorer import find_best_frontier_bearing
 
         # 300x60 grid @ 0.1m (30m long corridor, x in [0, 30]): robot at x=2.0m,
         # mapped to x=25.0m with unknown (-1) at x > 25.0m (23.0m away > old 18.0m cap!).
@@ -2664,7 +2666,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertIsNotNone(wp)
 
     def test_door_verify_controller_two_views_fresh_vlm_no_deadlock_and_reject_closed(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorVerifyController, extract_vlm_guidance
+        from legacy.go2_vlm_explorer import DoorVerifyController, extract_vlm_guidance
 
         door = {
             "queue_id": 1,
@@ -2759,7 +2761,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertLessEqual(res_table["min_x_m"], 0.35)
 
     def test_fused_map_forward_footprint_blocks_under_table_entry_but_allows_open_door(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import compute_slow_vlm_explore_cmd, is_fused_map_blocked_ahead
+        from legacy.go2_vlm_explorer import compute_slow_vlm_explore_cmd, is_fused_map_blocked_ahead
         from vlm.semantic_map import fuse_lidar_vlm_occupancy_grid
 
         w, h, res = 80, 80, 0.1
@@ -2769,7 +2771,9 @@ class Section10AcceptanceTests(unittest.TestCase):
             {"label": "table", "category": "surface", "state": "none", "position_xy": [0.85, 0.0]},
             {"label": "door", "category": "door", "state": "open", "position_xy": [0.0, 1.0], "approach_xy": [0.0, 0.0]},
         ]
-        fused, _ = fuse_lidar_vlm_occupancy_grid(grid.ravel().tolist(), w, h, res, (ox, oy), landmarks, [])
+        fused, _ = fuse_lidar_vlm_occupancy_grid(
+            grid.ravel().tolist(), w, h, res, (ox, oy), landmarks, [], paint_furniture=True
+        )
 
         # Facing +X toward stamped table at (0.85, 0.0) -> blocked!
         self.assertTrue(is_fused_map_blocked_ahead(fused, w, h, res, (ox, oy), (0.0, 0.0, 0.0)))
@@ -2793,7 +2797,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(why_ov, "OVERHEAD_TABLE_BACKUP")
 
     def test_map_escape_planner_routes_out_of_cluttered_table_pocket_to_open_corridor(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import compute_slow_vlm_explore_cmd, find_map_escape_anchor
+        from legacy.go2_vlm_explorer import compute_slow_vlm_explore_cmd, find_map_escape_anchor
 
         # 120x120 @ 0.1m (origin (-6, -6)): wide-open corridor along y in [-2, +2], x in [-4, +4];
         # Go2 trapped inside a tight table/chair pocket at (-3.5, +2.6) whose center is painted occupied (90)!
@@ -2828,7 +2832,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertGreater(vx_e, 0.20)
 
     def test_small_6x6_room_finishes_cleanly_without_120s_wander(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import MACRO_WARMUP_SEC, step_explore_phase
+        from legacy.go2_vlm_explorer import MACRO_WARMUP_SEC, step_explore_phase
 
         # Small 6x6m room completely mapped by t=42s (< old 120s hardcoded stall!) -> transitions immediately to LOOP_RETURN!
         self.assertLessEqual(MACRO_WARMUP_SEC, 30.0)
@@ -2847,7 +2851,7 @@ class Section10AcceptanceTests(unittest.TestCase):
 
     def test_large_50x50_hall_planning_grid_and_dijkstra_stay_fast(self) -> None:
         import time as _time
-        from ros2_rviz.go2_vlm_explorer import _build_planning_grid, compute_dijkstra_cost_fields
+        from legacy.go2_vlm_explorer import _build_planning_grid, compute_dijkstra_cost_fields
 
         # Huge 50m x 50m venue at 0.05m resolution (1000 x 1000 = 1,000,000 fine cells)
         w, h, res = 1000, 1000, 0.05
@@ -2871,7 +2875,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertLess(dt_ms, 800.0)
 
     def test_global_low_battery_forces_loop_return_from_macro_and_gap(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import GLOBAL_MIN_BATTERY_SOC_PCT, step_explore_phase
+        from legacy.go2_vlm_explorer import GLOBAL_MIN_BATTERY_SOC_PCT, step_explore_phase
 
         self.assertEqual(GLOBAL_MIN_BATTERY_SOC_PCT, 5.0)
         # >= 5% battery continues exploring normally
@@ -2907,7 +2911,7 @@ class Section10AcceptanceTests(unittest.TestCase):
 
     def test_auto_save_cli_flag_generic_room_type_and_site_launcher_syntax(self) -> None:
         import subprocess as _sp
-        from ros2_rviz.go2_vlm_explorer import build_arg_parser
+        from legacy.go2_vlm_explorer import build_arg_parser
         from vlm.vlm_client import convert_qwen3_detections_to_soma
 
         args = build_arg_parser().parse_args(["--auto-save-map", "lab_floor2", "--min-battery-soc", "5.0"])
@@ -2927,7 +2931,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_wide_open_corridor_floor_zero_never_false_triggers_furniture_and_prefers_vlm_frontier(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             FurnitureGuardState,
             MAP_ESCAPE_COOLDOWN_SEC,
             compute_slow_vlm_explore_cmd,
@@ -2955,7 +2959,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertGreater(vx, 0.30)
 
     def test_fused_map_guard_ignores_slam_walls_100_and_only_blocks_furniture_85_94(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import is_fused_map_blocked_ahead
+        from legacy.go2_vlm_explorer import is_fused_map_blocked_ahead
 
         w, h, res = 60, 60, 0.1
         ox, oy = -3.0, -3.0
@@ -2970,7 +2974,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertTrue(is_fused_map_blocked_ahead(grid_tbl.ravel().tolist(), w, h, res, (ox, oy), (0.0, 0.0, 0.0)))
 
     def test_unverified_door_never_squeezes_before_vlm_verify_completes(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import DoorVerifyController, compute_slow_vlm_explore_cmd
+        from legacy.go2_vlm_explorer import DoorVerifyController, compute_slow_vlm_explore_cmd
 
         clear_sec = {"front": 1.6, "front_left": 1.5, "left": 1.5, "rear": 2.0, "right": 1.5, "front_right": 1.5}
         gap = {"valid_scan": True, "narrow_front_m": 2.4, "front_bumper_blocked": False, "rear_clear": True, "gap_found": True, "gap_width_m": 0.95, "gap_bearing_rad": 0.05, "gap_center_front_m": 2.4}
@@ -2994,7 +2998,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertGreaterEqual(ctrl.staging_tol_m, 1.0)
 
     def test_far_lidar_unexplored_side_ray_attracts_explore_goal_and_turns_to_look(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             compute_slow_vlm_explore_cmd,
             find_best_frontier_bearing,
             find_longest_clear_lidar_bearing,
@@ -3034,7 +3038,7 @@ class Section10AcceptanceTests(unittest.TestCase):
         self.assertIsNotNone(f_pick)
 
     def test_door_queue_dedup_22m_and_frontier_commit_survives_brief_chair_avoid(self) -> None:
-        from ros2_rviz.go2_vlm_explorer import (
+        from legacy.go2_vlm_explorer import (
             DOOR_AVOID_DEFER_HITS,
             DOOR_DEDUP_RADIUS_M,
             DeferredDoorQueue,

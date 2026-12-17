@@ -52,7 +52,8 @@ class TestNav2SlamParams(unittest.TestCase):
         self.assertEqual(static_layer["combination_method"], 1)
         plugins = cfg["global_costmap"]["global_costmap"]["ros__parameters"]["plugins"]
         self.assertLess(plugins.index("obstacle_layer"), plugins.index("static_layer"))
-        # Live-SLAM exploration BT must NEVER contain blind BackUp or ClearGlobalCostmap nodes
+        # Live-SLAM exploration BT must NEVER contain blind BackUp; clearing both costmaps is allowed
+        # because /go2/fused_map static_layer (TRANSIENT_LOCAL) preserves VLM virtual walls.
         import xml.etree.ElementTree as ET
         bt_path = Path(cfg["bt_navigator"]["ros__parameters"]["default_nav_to_pose_bt_xml"])
         self.assertTrue(bt_path.exists())
@@ -60,9 +61,11 @@ class TestNav2SlamParams(unittest.TestCase):
         tags = {elem.tag for elem in bt_root.iter()}
         self.assertNotIn("BackUp", tags)
         clear_svcs = [elem.attrib.get("service_name", "") for elem in bt_root.iter("ClearEntireCostmap")]
-        self.assertFalse(any("global_costmap" in s for s in clear_svcs))
+        self.assertTrue(any("local_costmap" in s for s in clear_svcs))
+        self.assertTrue(any("global_costmap" in s for s in clear_svcs))
         planner = cfg["planner_server"]["ros__parameters"]["GridBased"]
-        self.assertEqual(planner["plugin"], "nav2_smac_planner/SmacPlanner2D")
+        self.assertEqual(planner["plugin"], "nav2_navfn_planner/NavfnPlanner")
+        self.assertLessEqual(float(planner["tolerance"]), 0.75)
         self.assertTrue(planner["allow_unknown"])
         prog = cfg["controller_server"]["ros__parameters"]["progress_checker"]
         self.assertGreaterEqual(prog["movement_time_allowance"], 5.0)
@@ -313,7 +316,7 @@ class TestNav2ExplorerCore(unittest.TestCase):
         self.assertEqual(core.state, "VERIFY_AND_ENTER_DOOR")
         self.assertEqual(out_sw["action"], "CANCEL_NAV")
 
-        # Next tick dispatches Nav2 staging goal at (3.05, 2.0, yaw=0.0)
+        # Next tick dispatches Nav2 staging goal at (2.65, 2.0, yaw=0.0) (DOOR_STAGING_DIST_M = 1.35m)
         out_stg = core.step(
             pose=(1.5, 2.0, 0.0),
             now_mono=13.0,
@@ -325,13 +328,13 @@ class TestNav2ExplorerCore(unittest.TestCase):
         )
         self.assertEqual(out_stg["action"], "NAV_TO_POSE")
         self.assertEqual(out_stg["kind"], "door_staging")
-        self.assertAlmostEqual(out_stg["xy"][0], 3.05, places=2)
+        self.assertAlmostEqual(out_stg["xy"][0], 2.65, places=2)
 
         # Staging succeeds -> WAIT_VLM -> REQUEST_VLM
         ev = core.on_nav_result("SUCCEEDED", now_mono=16.0)
         self.assertEqual(ev["event"], "DOOR_STAGING_ARRIVED")
         out_req = core.step(
-            pose=(3.05, 2.0, 0.0),
+            pose=(2.65, 2.0, 0.0),
             now_mono=16.5,
             grid_data=grid,
             grid_width=w,
@@ -357,7 +360,7 @@ class TestNav2ExplorerCore(unittest.TestCase):
             "front_bumper_blocked": False,
         }
         out_v1 = core.step(
-            pose=(3.05, 2.0, 0.0),
+            pose=(2.65, 2.0, 0.0),
             now_mono=18.0,
             grid_data=grid,
             grid_width=w,
@@ -370,10 +373,11 @@ class TestNav2ExplorerCore(unittest.TestCase):
         )
         # Either immediate PASS (1-view solid) or SHIFTING_VIEW_2 (2-view verification)
         if out_v1["action"] == "CMD_VEL":
-            # Complete 12-deg shift -> REQUEST_VLM -> View 2 confirms OPEN -> NAV_TO_POSE
+            # Complete shift -> REQUEST_VLM -> View 2 confirms OPEN -> NAV_TO_POSE
             target_yaw = core.door_verifier.view2_target_yaw
+            core.on_nav_result("SUCCEEDED", now_mono=18.5, pose_xy=(2.65, 2.0))
             out_req2 = core.step(
-                pose=(3.05, 2.0, target_yaw),
+                pose=(2.65, 2.0, target_yaw),
                 now_mono=19.0,
                 grid_data=grid,
                 grid_width=w,
@@ -386,7 +390,7 @@ class TestNav2ExplorerCore(unittest.TestCase):
             )
             self.assertEqual(out_req2["action"], "REQUEST_VLM")
             out_pass = core.step(
-                pose=(3.05, 2.0, target_yaw),
+                pose=(2.65, 2.0, target_yaw),
                 now_mono=20.0,
                 grid_data=grid,
                 grid_width=w,
@@ -674,10 +678,10 @@ class TestNav2ExplorerCore(unittest.TestCase):
         self.assertLess(out_front["escape_vx"], 0.0)
         self.assertIsNone(core.active_door)
 
-        # Pop door #3 -> 22s staging timeout fails door #3 cleanly instead of stalling forever!
+        # Pop door #3 -> distance-scaled staging timeout fails door #3 cleanly instead of stalling forever!
         core.step(pose=(1.5, 2.0, 0.0), now_mono=16.0, grid_data=grid, grid_width=w, grid_height=h, grid_resolution=res, grid_origin_xy=orig)
         self.assertIsNotNone(core.active_door)
-        out_to = core.step(pose=(1.5, 2.0, 0.0), now_mono=39.0, grid_data=grid, grid_width=w, grid_height=h, grid_resolution=res, grid_origin_xy=orig)
+        out_to = core.step(pose=(1.5, 2.0, 0.0), now_mono=45.0, grid_data=grid, grid_width=w, grid_height=h, grid_resolution=res, grid_origin_xy=orig)
         self.assertEqual(out_to["action"], "CANCEL_NAV")
         self.assertIn("STAGING_TIMEOUT", out_to["reason"])
         self.assertIsNone(core.active_door)
@@ -772,7 +776,7 @@ class TestNav2ExplorerCore(unittest.TestCase):
 
     def test_vlm_keyframe_dwell_single_stationary_frame_and_fast_cap(self) -> None:
         grid, w, h, res, orig = _make_corridor_grid(unknown_right=True)
-        core = Nav2ExplorerCore()
+        core = Nav2ExplorerCore(enable_periodic_vlm_dwell=True)
         # Initial goal at x=1.5 starts immediately (no dwell at t=0)
         out0 = core.step(pose=(1.5, 2.0, 0.0), now_mono=10.0, grid_data=grid, grid_width=w, grid_height=h, grid_resolution=res, grid_origin_xy=orig, vlm_seq=5)
         self.assertEqual(out0["action"], "NAV_TO_POSE")
@@ -874,8 +878,10 @@ class TestNav2ExplorerCore(unittest.TestCase):
         params = yaml.safe_load((root / "ros2_rviz" / "nav2_go2_slam_params.yaml").read_text(encoding="utf-8"))
         self.assertEqual(params["controller_server"]["ros__parameters"]["progress_checker"]["movement_time_allowance"], 6.0)
         gc = params["global_costmap"]["global_costmap"]["ros__parameters"]
-        self.assertAlmostEqual(gc["robot_radius"], 0.19, places=2)
-        self.assertAlmostEqual(gc["inflation_layer"]["inflation_radius"], 0.14, places=2)
+        lc = params["local_costmap"]["local_costmap"]["ros__parameters"]
+        self.assertEqual(gc["footprint"], lc["footprint"])
+        self.assertGreater(gc["inflation_layer"]["inflation_radius"], 0.42)
+        self.assertGreater(lc["inflation_layer"]["inflation_radius"], 0.42)
 
         import xml.etree.ElementTree as ET
         bt_root = ET.parse(root / "ros2_rviz" / "go2_slam_explore_bt.xml").getroot()

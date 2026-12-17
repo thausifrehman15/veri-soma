@@ -1,0 +1,445 @@
+{
+  "gt_map": "maps/lab_corridor.yaml",
+  "runs": [
+    {
+      "run_name": "test_baseline2",
+      "mode": "baseline",
+      "archive_dir": "/home/unitree/go2_slam_vlm/logs/saved_runs/20261215_150405_test_baseline2",
+      "map_name": "test_baseline2",
+      "gt_name": "lab_corridor",
+      "gt_free_m2": 141.2,
+      "run_free_m2": 127.6,
+      "gt_coverage_pct": 77.6,
+      "free_iou_pct": 68.8,
+      "wall_prec_15cm_pct": 75.9,
+      "wall_rec_15cm_pct": 63.5,
+      "wall_f1_15cm_pct": 69.2,
+      "wall_prec_25cm_pct": 93.3,
+      "wall_rec_25cm_pct": 82.4,
+      "wall_f1_25cm_pct": 87.5,
+      "chamfer_mean_cm": 14.8,
+      "chamfer_median_cm": 10.0,
+      "chamfer_p95_cm": 41.2,
+      "gt_loops": 1,
+      "run_loops": 1,
+      "loop_closed": true,
+      "align_theta_deg": 307.56,
+      "align_tx_px": 351.73,
+      "align_ty_px": 182.52,
+      "duration_sec": 283.4,
+      "distance_m": 68.53,
+      "avg_speed_mps": 0.242,
+      "cov_rate_m2_per_min": 23.2,
+      "vlm_queries": 49,
+      "vlm_latency_mean_ms": 3066.9,
+      "vlm_latency_median_ms": 3376.9,
+      "vlm_latency_p95_ms": 3729.3,
+      "vlm_lidar_rejected": 81,
+      "imu_max_tilt_deg": 6.0,
+      "imu_slip_samples": 0,
+      "lidar_min_range_m": 0.347,
+      "static_landmarks": 6,
+      "open_doors": 1,
+      "closed_doors": 3,
+      "hazard_zones": 0,
+      "completed_cleanly": false,
+      "dist_to_home_m": 1.46,
+      "done_reason": "returned_home (dist_to_home=1.46m, frontiers_exhausted_by_nav_aborts)"
+    },
+    {
+      "run_name": "test_belief",
+      "mode": "belief",
+      "archive_dir": "/home/unitree/go2_slam_vlm/logs/saved_runs/20261215_151439_test_belief",
+      "map_name": "test_belief",
+      "gt_name": "lab_corridor",
+      "gt_free_m2": 141.2,
+      "run_free_m2": 135.6,
+      "gt_coverage_pct": 78.1,
+      "free_iou_pct": 66.2,
+      "wall_prec_15cm_pct": 63.1,
+      "wall_rec_15cm_pct": 57.1,
+      "wall_f1_15cm_pct": 59.9,
+      "wall_prec_25cm_pct": 82.1,
+      "wall_rec_25cm_pct": 76.9,
+      "wall_f1_25cm_pct": 79.4,
+      "chamfer_mean_cm": 17.6,
+      "chamfer_median_cm": 11.2,
+      "chamfer_p95_cm": 55.2,
+      "gt_loops": 1,
+      "run_loops": 1,
+      "loop_closed": true,
+      "align_theta_deg": 317.06,
+      "align_tx_px": 339.71,
+      "align_ty_px": 184.21,
+      "duration_sec": 565.6,
+      "distance_m": 82.28,
+      "avg_speed_mps": 0.145,
+      "cov_rate_m2_per_min": 11.7,
+      "vlm_queries": 85,
+      "vlm_latency_mean_ms": 2881.0,
+      "vlm_latency_median_ms": 3293.2,
+      "vlm_latency_p95_ms": 5345.4,
+      "vlm_lidar_rejected": 95,
+      "imu_max_tilt_deg": 7.67,
+      "imu_slip_samples": 1,
+      "lidar_min_range_m": 0.357,
+      "static_landmarks": 11,
+      "open_doors": 2,
+      "closed_doors": 4,
+      "hazard_zones": 2,
+      "completed_cleanly": null,
+      "dist_to_home_m": null,
+      "done_reason": ""
+    },
+    {
+      "run_name": "eval_baseline",
+      "mode": "baseline",
+      "archive_dir": "/home/unitree/go2_slam_vlm/logs/saved_runs/20261215_162516_eval_baseline",
+      "map_name": "eval_baseline",
+      "gt_name": "lab_corridor",
+      "gt_free_m2": 141.2,
+      "run_free_m2": 143.5,
+      "gt_coverage_pct": 75.3,
+      "free_iou_pct": 59.6,
+      "wall_prec_15cm_pct": 61.0,
+      "wall_rec_15cm_pct": 59.3,
+      "wall_f1_15cm_pct": 60.1,
+      "wall_prec_25cm_pct": 77.8,
+      "wall_rec_25cm_pct": 75.9,
+      "wall_f1_25cm_pct": 76.8,
+      "chamfer_mean_cm": 18.1,
+      "chamfer_median_cm": 10.0,
+      "chamfer_p95_cm": 60.4,
+      "gt_loops": 1,
+      "run_loops": 1,
+      "loop_closed": true,
+      "align_theta_deg": 61.6,
+      "align_tx_px": 346.46,
+      "align_ty_px": 176.23,
+      "duration_sec": 616.0,
+      "distance_m": 142.64,
+      "avg_speed_mps": 0.232,
+      "cov_rate_m2_per_min": 10.36,
+      "vlm_queries": 102,
+      "vlm_latency_mean_ms": 3120.6,
+      "vlm_latency_median_ms": 3332.8,
+      "vlm_latency_p95_ms": 6294.3,
+      "vlm_lidar_rejected": 136,
+      "imu_max_tilt_deg": 10.68,
+      "imu_slip_samples": 2,
+      "lidar_min_range_m": 0.361,
+      "static_landmarks": 12,
+      "open_doors": 0,
+      "closed_doors": 10,
+      "hazard_zones": 2,
+      "completed_cleanly": false,
+      "dist_to_home_m": 1.54,
+      "done_reason": "returned_home (dist_to_home=1.54m, coverage_plateau_mapped)"
+    },
+    {
+      "run_name": "eval_belief",
+      "mode": "belief",
+      "archive_dir": "/home/unitree/go2_slam_vlm/logs/saved_runs/20261215_162800_eval_belief",
+      "map_name": "eval_belief",
+      "gt_name": "lab_corridor",
+      "gt_free_m2": 141.2,
+      "run_free_m2": 15.2,
+      "gt_coverage_pct": 8.0,
+      "free_iou_pct": 7.8,
+      "wall_prec_15cm_pct": 80.3,
+      "wall_rec_15cm_pct": 10.0,
+      "wall_f1_15cm_pct": 17.8,
+      "wall_prec_25cm_pct": 91.6,
+      "wall_rec_25cm_pct": 16.0,
+      "wall_f1_25cm_pct": 27.3,
+      "chamfer_mean_cm": 243.8,
+      "chamfer_median_cm": 148.1,
+      "chamfer_p95_cm": 755.1,
+      "gt_loops": 1,
+      "run_loops": 0,
+      "loop_closed": false,
+      "align_theta_deg": 62.98,
+      "align_tx_px": 297.72,
+      "align_ty_px": 91.79,
+      "duration_sec": 112.7,
+      "distance_m": 5.06,
+      "avg_speed_mps": 0.045,
+      "cov_rate_m2_per_min": 6.01,
+      "vlm_queries": 15,
+      "vlm_latency_mean_ms": 3184.0,
+      "vlm_latency_median_ms": 3383.7,
+      "vlm_latency_p95_ms": 3938.4,
+      "vlm_lidar_rejected": 23,
+      "imu_max_tilt_deg": 5.73,
+      "imu_slip_samples": 0,
+      "lidar_min_range_m": 0.405,
+      "static_landmarks": 2,
+      "open_doors": 0,
+      "closed_doors": 1,
+      "hazard_zones": 0,
+      "completed_cleanly": null,
+      "dist_to_home_m": null,
+      "done_reason": ""
+    },
+    {
+      "run_name": "eval_chooser",
+      "mode": "vlm_chooser",
+      "archive_dir": "/home/unitree/go2_slam_vlm/logs/saved_runs/20261215_161214_eval_chooser",
+      "map_name": "eval_chooser",
+      "gt_name": "lab_corridor",
+      "gt_free_m2": 141.2,
+      "run_free_m2": 86.9,
+      "gt_coverage_pct": 51.4,
+      "free_iou_pct": 46.6,
+      "wall_prec_15cm_pct": 76.4,
+      "wall_rec_15cm_pct": 43.7,
+      "wall_f1_15cm_pct": 55.6,
+      "wall_prec_25cm_pct": 91.6,
+      "wall_rec_25cm_pct": 56.0,
+      "wall_f1_25cm_pct": 69.5,
+      "chamfer_mean_cm": 47.0,
+      "chamfer_median_cm": 11.2,
+      "chamfer_p95_cm": 239.1,
+      "gt_loops": 1,
+      "run_loops": 0,
+      "loop_closed": false,
+      "align_theta_deg": 58.75,
+      "align_tx_px": 418.3,
+      "align_ty_px": 245.74,
+      "duration_sec": 315.5,
+      "distance_m": 60.68,
+      "avg_speed_mps": 0.192,
+      "cov_rate_m2_per_min": 13.8,
+      "vlm_queries": 55,
+      "vlm_latency_mean_ms": 2594.0,
+      "vlm_latency_median_ms": 2830.4,
+      "vlm_latency_p95_ms": 3503.5,
+      "vlm_lidar_rejected": 59,
+      "imu_max_tilt_deg": 7.52,
+      "imu_slip_samples": 0,
+      "lidar_min_range_m": 0.345,
+      "static_landmarks": 10,
+      "open_doors": 0,
+      "closed_doors": 5,
+      "hazard_zones": 0,
+      "completed_cleanly": null,
+      "dist_to_home_m": null,
+      "done_reason": ""
+    }
+  ],
+  "by_mode": {
+    "baseline": {
+      "n_runs": 2,
+      "runs": [
+        "test_baseline2",
+        "eval_baseline"
+      ],
+      "gt_coverage_pct": {
+        "n": 2,
+        "mean": 76.45,
+        "sd": 1.63,
+        "ci95_half": 14.61
+      },
+      "free_iou_pct": {
+        "n": 2,
+        "mean": 64.2,
+        "sd": 6.51,
+        "ci95_half": 58.45
+      },
+      "wall_f1_15cm_pct": {
+        "n": 2,
+        "mean": 64.65,
+        "sd": 6.43,
+        "ci95_half": 57.81
+      },
+      "wall_f1_25cm_pct": {
+        "n": 2,
+        "mean": 82.15,
+        "sd": 7.57,
+        "ci95_half": 67.98
+      },
+      "chamfer_median_cm": {
+        "n": 2,
+        "mean": 10.0,
+        "sd": 0.0,
+        "ci95_half": 0.0
+      },
+      "chamfer_mean_cm": {
+        "n": 2,
+        "mean": 16.45,
+        "sd": 2.33,
+        "ci95_half": 20.97
+      },
+      "duration_sec": {
+        "n": 2,
+        "mean": 449.7,
+        "sd": 235.18,
+        "ci95_half": 2113.04
+      },
+      "distance_m": {
+        "n": 2,
+        "mean": 105.58,
+        "sd": 52.4,
+        "ci95_half": 470.83
+      },
+      "cov_rate_m2_per_min": {
+        "n": 2,
+        "mean": 16.78,
+        "sd": 9.08,
+        "ci95_half": 81.57
+      },
+      "vlm_latency_mean_ms": {
+        "n": 2,
+        "mean": 3093.75,
+        "sd": 37.97,
+        "ci95_half": 341.16
+      },
+      "loops_closed": 2
+    },
+    "belief": {
+      "n_runs": 2,
+      "runs": [
+        "test_belief",
+        "eval_belief"
+      ],
+      "gt_coverage_pct": {
+        "n": 2,
+        "mean": 43.05,
+        "sd": 49.57,
+        "ci95_half": 445.35
+      },
+      "free_iou_pct": {
+        "n": 2,
+        "mean": 37.0,
+        "sd": 41.3,
+        "ci95_half": 371.02
+      },
+      "wall_f1_15cm_pct": {
+        "n": 2,
+        "mean": 38.85,
+        "sd": 29.77,
+        "ci95_half": 267.47
+      },
+      "wall_f1_25cm_pct": {
+        "n": 2,
+        "mean": 53.35,
+        "sd": 36.84,
+        "ci95_half": 331.0
+      },
+      "chamfer_median_cm": {
+        "n": 2,
+        "mean": 79.65,
+        "sd": 96.8,
+        "ci95_half": 869.74
+      },
+      "chamfer_mean_cm": {
+        "n": 2,
+        "mean": 130.7,
+        "sd": 159.95,
+        "ci95_half": 1437.07
+      },
+      "duration_sec": {
+        "n": 2,
+        "mean": 339.15,
+        "sd": 320.25,
+        "ci95_half": 2877.32
+      },
+      "distance_m": {
+        "n": 2,
+        "mean": 43.67,
+        "sd": 54.6,
+        "ci95_half": 490.59
+      },
+      "cov_rate_m2_per_min": {
+        "n": 2,
+        "mean": 8.86,
+        "sd": 4.02,
+        "ci95_half": 36.15
+      },
+      "vlm_latency_mean_ms": {
+        "n": 2,
+        "mean": 3032.5,
+        "sd": 214.25,
+        "ci95_half": 1924.99
+      },
+      "loops_closed": 1
+    },
+    "vlm_chooser": {
+      "n_runs": 1,
+      "runs": [
+        "eval_chooser"
+      ],
+      "gt_coverage_pct": {
+        "n": 1,
+        "mean": 51.4,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "free_iou_pct": {
+        "n": 1,
+        "mean": 46.6,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "wall_f1_15cm_pct": {
+        "n": 1,
+        "mean": 55.6,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "wall_f1_25cm_pct": {
+        "n": 1,
+        "mean": 69.5,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "chamfer_median_cm": {
+        "n": 1,
+        "mean": 11.2,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "chamfer_mean_cm": {
+        "n": 1,
+        "mean": 47.0,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "duration_sec": {
+        "n": 1,
+        "mean": 315.5,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "distance_m": {
+        "n": 1,
+        "mean": 60.68,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "cov_rate_m2_per_min": {
+        "n": 1,
+        "mean": 13.8,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "vlm_latency_mean_ms": {
+        "n": 1,
+        "mean": 2594.0,
+        "sd": 0.0,
+        "ci95_half": null
+      },
+      "loops_closed": 0
+    }
+  },
+  "figures": [
+    "fig1_gt_overlays_grid.png",
+    "fig1_gt_overlays_grid.pdf",
+    "fig2_exploration_vs_time.png",
+    "fig2_exploration_vs_time.pdf",
+    "fig3_ablation_metrics.png",
+    "fig3_ablation_metrics.pdf",
+    "fig4_vlm_latency_safety.png",
+    "fig4_vlm_latency_safety.pdf"
+  ]
+}

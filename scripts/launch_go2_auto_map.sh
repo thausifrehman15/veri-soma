@@ -36,4 +36,4 @@ for arg in "$@"; do
     fi
 done
 
-exec python3 "${REPO_ROOT}/ros2_rviz/go2_vlm_explorer.py" "${CLEAN_ARGS[@]}"
+exec python3 "${REPO_ROOT}/legacy/go2_vlm_explorer.py" "${CLEAN_ARGS[@]}"
